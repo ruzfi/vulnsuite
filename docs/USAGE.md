@@ -22,7 +22,8 @@ packages behind the CLI see [ARCHITECTURE.md](ARCHITECTURE.md).
 ## Commands
 
 ```text
-vulnsuite list [selector...] [filters] [-group H] [-variants] [-runnable]  list and filter templates (aliases: ls, search)
+vulnsuite list [selector...] [filters] [-variants] [-runnable]   list and filter templates (aliases: ls, search)
+vulnsuite list -group H [filters] [-runnable]                    one variant group (no selectors alongside)
 vulnsuite info <selector>                                        states, build kinds, probes, scanner templates (alias: show)
 vulnsuite validate [-t SEL]... [-strict] [-allow-unpinned]       structure + semantic lint
 vulnsuite build [vulnerable|patched] -t SEL... | -f FILE | <filters> | -all [-variants] [-j N] [-push -registry REG]
@@ -30,7 +31,7 @@ vulnsuite run [vulnerable|patched] -t SEL... | -f FILE | <filters> | -all [-vari
 vulnsuite stamp -t SEL... | -f FILE | <filters> | -all [-dry-run]  run every state; record metadata.verified_on when all verify ok
 vulnsuite ps                                                     running targets (id, state, ip)
 vulnsuite targets [-file FILE] [-by auto|ip|alias|host]          scannable URLs, right port per template
-vulnsuite stop [-t SEL]... [-variants] [-prune-net]              tear down (targets, their sidecars and sidecar networks; alias: down)
+vulnsuite stop [-t SEL]... [-variants] [-prune-net [-network N]] tear down (targets, their sidecars and sidecar networks; alias: down)
 vulnsuite images [-rm]                                           locally built images
 vulnsuite host [-no-pull]                                        what the daemon's machine offers: arch, CPU flags, /dev/kvm, kernel, amd64 (alias: doctor)
 vulnsuite update-templates [-repo OWNER/NAME] [-ref REF] [-force]  fetch / update the community templates (alias: ut)
@@ -48,6 +49,14 @@ SDK by default, or the built-in API client. Both follow the docker CLI's
 context (`DOCKER_CONTEXT`, else `currentContext` in `~/.docker/config.json`)
 when `DOCKER_HOST` is unset, and speak TLS to a `tcp://` daemon with
 `DOCKER_TLS_VERIFY` / `DOCKER_CERT_PATH` (`ca.pem`, `cert.pem`, `key.pem`).
+Any other `-engine` value is a usage error (exit 2) for every command, `version`
+and `list` included. A bad `$VULNSUITE_ENGINE` is the same usage error, but only
+for a command that talks to the daemon: `-version`, `help`, `list`, `info`,
+`validate` and `update-templates` still work. Connecting to the daemon (and the
+TLS handshake) gives up after 30 seconds on either client, and so does the first
+request when the daemon accepts the connection but never answers.
+`vulnsuite -json -version` prints the same object as `vulnsuite -json version`;
+`-version` takes no arguments (`vulnsuite -version extra` is exit 2).
 A selector is a folder (`web-servers`), a contract file, or a template id (a
 unique substring works: `-t grafana`). A bare name is always looked up in the
 templates directory, so a file or folder called `grafana` in your working
@@ -78,14 +87,25 @@ any subfolder: the git root, or the directory holding the
   (`origin/HEAD`, else `main`), fast-forwarding it; it refuses instead while
   tracked files have uncommitted changes or the detached HEAD has commits no
   branch or tag keeps. A checkout is never replaced, so the update fails if
-  `git` is not on `PATH`;
+  `git` is not on `PATH`. A checkout found from the working directory (not
+  named with `-templates` or `$VULNSUITE_TEMPLATES`) is updated only when its
+  `origin` is `ruzfi/vulnsuite-templates` or the `-repo` you pass (any URL
+  form: https, ssh, `git@host:owner/name.git`); otherwise update-templates
+  refuses and touches nothing, so running it inside an application
+  repository that happens to hold a vulnsuite contract never pulls or checks
+  out that repository. Name the checkout with `-templates DIR` to update it
+  regardless. `-repo` on a checkout must name its `origin` (change the
+  remote with `git remote set-url origin` instead);
 - anything else is replaced by the GitHub archive of `-ref` (default `main`),
   but only when the directory is missing, empty, or was installed by
   `update-templates` (it has a `.vulnsuite-templates-version` marker). Any other
   non-empty directory is refused unless you pass `-force`; a subfolder of an
   archive install is refused even with `-force`. The archive is
   refused, and the old directory kept, when it is over 256 MiB, expands past
-  512 MiB or 50,000 entries, or holds no templates (a wrong `-repo`). The old
+  512 MiB or 50,000 entries, holds no templates (a wrong `-repo`), or
+  contains git metadata (a `.git` file or folder, which `git archive` never
+  produces). A directory with the marker is always updated from the archive,
+  never with `git`, even if a `.git` appears in it. The old
   directory is removed only once the new one is in place; if it cannot be
   removed (e.g. a read-only file), the update still succeeds and a warning
   names the leftover `.<name>.old-*` directory to delete. When the templates
@@ -156,7 +176,7 @@ every member:
 vulnsuite run -t php2shell                 # just the primary
 vulnsuite run -t php2shell -variants       # every member of the family
 vulnsuite run -t php2shell-waf-evasion     # one exact variant (an id; -variants is a no-op)
-vulnsuite list -group php2shell            # the whole family, one row per member
+vulnsuite list -group php2shell            # the whole family, one row per member (no selectors alongside: a usage error)
 vulnsuite info php2shell                   # the family: primary + each variant
 ```
 
@@ -219,6 +239,10 @@ suite:web-basics     # pull in a named suite
 A **suite** is a named selectors file (`<templates>/suites/<name>.txt`, same
 format) reached explicitly with `-t suite:<name>` or a `suite:` line in a file —
 never by a bare handle, so standing up a whole curated set is always deliberate.
+Every command that takes selectors resolves `suite:<name>` the same way:
+`run`, `build`, `stamp`, `stop -t suite:<name>`, `validate -t suite:<name>`,
+`list suite:<name>` and `info suite:<name>` (which lists the suite's targets,
+or shows the one target a single-target suite selects).
 A mistake in a `-f` or suite file — a selector that matches nothing, a bad
 filter line — is reported as `file:line: ...`.
 A group handle inside a suite resolves to its primary, or to all members when you
@@ -265,6 +289,13 @@ used for that registry only, pulls and pushes alike. `docker.io` (or a Hub
 prefix such as `docker.io/you`) matches every Docker Hub reference, bare ones
 like `nginx:1.25` included. The pair is never put in a build's registry
 config.
+
+A credential helper that fails (not installed, timed out on a locked keychain,
+exited non-zero, or printed something that is not a credential) is reported on
+stderr once per helper and registry, as `warning: credential helper
+docker-credential-<name> for <registry> ...`, and the pull or push goes on
+without its credentials. The helper's output is never printed. Its "credentials
+not found" answer is not a failure and is not reported.
 
 ## Running and verifying
 
@@ -333,7 +364,10 @@ unchanged: non-zero whenever anything failed or was interrupted. The same holds
 for the bare `run -json` array: once the selection is resolved it is printed
 on every way out but a usage error (`[]` when a template fails to load or
 nothing came up), and `targets -json` prints `[]` when nothing is running,
-like `ps -json`, still exiting non-zero. In `build`,
+still exiting non-zero. With the daemon unreachable, `ps -json` and `images -json` print `[]`,
+`images -rm -json` prints `{"removed": [], "failed": []}`,
+`stop -json` prints `{"removed": [], "network_removed": false}` and `host
+-json` prints `{"error": "..."}`, all exiting 1. In `build`,
 jobs an interrupt stopped before they started are counted (`N ok, M failed, K
 cancelled before starting`); in the bare `-json` array they appear with an
 `error`.
@@ -375,11 +409,23 @@ created with. A run whose flags don't match it fails instead of joining it: a
 again. The same goes for the macvlan network `vulnsuite-macvlan-<parent>`
 when `-subnet` or `-gateway` differs from the existing one.
 
+`-no-egress` applies only to `-expose internal`. `host` and `macvlan` give the
+target a route off the host by design, so combining either with `-no-egress`
+is a usage error (exit 2) instead of a run that silently keeps its egress.
+
 `vulnsuite ps`, `targets` and `stop` find containers by their
 `dev.vulnsuite.*` labels: `stop -t foo` stops exactly template `foo` (never
 `foo-bar`), and containers vulnsuite did not start are left alone.
-`stop -prune-net` also removes `vulnsuite-net`, which only makes sense when
-stopping everything; with a selector it is a usage error. `run`
+`stop -prune-net` also removes `vulnsuite-net` (or `-network NAME`), which only
+makes sense when stopping everything; with a selector it is a usage error.
+`stop` removes targets on every network, so `-network` without `-prune-net`
+is a usage error too. Only a network vulnsuite created (labelled
+`dev.vulnsuite.managed`) is removed: `stop -prune-net -network some-other-net`
+leaves a network someone else made alone and says so, without failing the stop.
+A network that does not exist (a mistyped `-network`, say) is not reported as
+removed: `stop` warns on stderr, `network_removed` stays `false`, and it still
+exits 0.
+`run`
 also records a target's published ports and their schemes on the container
 (`dev.vulnsuite.ports`), so `targets` addresses it correctly even when its
 template is outside the templates directory, was removed or changed by
@@ -406,7 +452,9 @@ than being ignored: `-bind` outside `host` mode, and `-parent`, `-ip`,
 
 A template may publish more than one port: the primary is always published, and
 any port marked `publish: true` in the contract is published alongside it and
-added to the scanner target lists. `-host-port` pins the primary's host port;
+added to the scanner target lists. Verify probes can reach only published ports
+in this mode: a probe of an unpublished container port is skipped, and verify
+then reports skipped (not verified) unless another probe fails. `-host-port` pins the primary's host port;
 `-host-port-map container=host` pins an additional one (repeatable). Unpinned
 published ports get a free host port assigned by the Docker daemon (on its own
 machine, so this works with a remote daemon too), all reported by `ps`, `targets` and
@@ -425,7 +473,9 @@ yours) — there too, `-expose host -bind <daemon address>` gives you a scannabl
 URL. The healthcheck then runs inside the target (it checks that the port
 listens, or, for an `http` healthcheck, asks `curl` when the image has it), so
 seeds still wait for the service; an image without a shell is taken as ready
-once it runs. `exec` and `sequence` verify probes still run, since they need
+once it runs. A check that hangs (the exec times out) counts as not ready,
+never as "no shell"; each check's exec ends by the healthcheck timeout (with a
+1s floor), so a short `timeout` is not overrun. `exec` and `sequence` verify probes still run, since they need
 no network path: a failing one fails verify, and the network probes are
 reported as skipped. A `sequence` reports each attempt (`hit`, `pass`, `not
 reached` or `fail`) in its verify line and in `-json` under the probe's
@@ -566,6 +616,10 @@ and set `verification: verified`. Only those lines of the contract change (a
 comment on the `verification:` line goes with it: it said why the target was
 unverified).
 
+As with `build` ("nothing to build"), a selection that matches no template
+fails with `nothing to stamp` (exit 1) instead of succeeding having stamped
+nothing.
+
 The run proves the contract as it was loaded, so `stamp` checks the file again
 before writing: if anything but `verification` and `verified_on` changed
 during the run (an edited probe, a branch switch), it refuses with `the
@@ -610,6 +664,13 @@ not meet `requires` skips the target. There is no `-ignore-requires`: the point
 is evidence from a host that qualifies. Commit the stamped contract with the
 run's output in the PR.
 
+Running a state replaces its container, so `stamp` refuses (exit 1, `-dry-run`
+included) when a selected target is already running in any state, before
+anything runs: `plain-demo [vulnerable] already running; stamp would replace
+and remove it. stop it first:  vulnsuite stop -t plain-demo`. A `-host-port-map`
+key that a selected target does not publish is a usage error (exit 2), as for
+`run`.
+
 `stamp -json` prints one object per target: `id`, `path`, `outcome`
 (`stamped`, `verified` under `-dry-run`, `failed` or `skipped`), `detail`,
 `states` (`state`, `ok`, `detail`) and the `verified_on` it wrote.
@@ -618,7 +679,7 @@ run's output in the PR.
 
 The real isolation for a knowingly-vulnerable target is the no-egress internal
 network (`-no-egress`) and a dedicated host — not stripping Linux
-capabilities. Targets run with `no-new-privileges` and Docker's default
+capabilities. Targets and their sidecars run with `no-new-privileges` and Docker's default
 capability set (which already excludes `SYS_ADMIN`, `NET_ADMIN`,
 `SYS_PTRACE`, ...); stock images need caps from that set just to boot. A
 contract can tighten per target with `service.cap_drop: [ALL]`, `cap_add`,

@@ -20,6 +20,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ruzfi/vulnsuite/pkg/contract"
 )
@@ -75,7 +76,24 @@ func (t Target) dialPort(p int) (int, error) {
 	if hp, ok := t.PortMap[p]; ok {
 		return hp, nil
 	}
-	return 0, fmt.Errorf("container port %d is not published to the host, so it cannot be probed from here", p)
+	return 0, &unpublishedError{port: p}
+}
+
+// unpublishedError is dialPort's error for a container port that is not
+// published to the host (host exposure mode). #151: the probe is not run, so
+// it is neither a pass nor a fail; Run marks the result Skipped.
+type unpublishedError struct{ port int }
+
+func (e *unpublishedError) Error() string {
+	return fmt.Sprintf("container port %d is not published to the host, so it cannot be probed from here", e.port)
+}
+
+// Unpublished reports whether a probe naming container port p (0 = the
+// target's own port) cannot be dialled from here because the port is not
+// published to the host.
+func (t Target) Unpublished(p int) bool {
+	_, err := t.dialPort(p)
+	return err != nil
 }
 
 // portScheme is the scheme of the port a probe names (0 = the default port).
@@ -99,6 +117,10 @@ type Result struct {
 	// lets a caller tell "I can't get to this address from here" from "the
 	// service answered but is in the wrong state".
 	Transport bool `json:"transport,omitempty"`
+	// Skipped is set when the probe was not run because its port is not
+	// reachable from here at all (a container port not published to the host
+	// in host exposure mode): it neither passed nor failed. OK is false.
+	Skipped bool `json:"skipped,omitempty"`
 	// Attempts is each attempt of a sequence probe, in order (nil for the
 	// other kinds).
 	Attempts []SequenceAttempt `json:"attempts,omitempty"`
@@ -181,7 +203,9 @@ func RawHTTP(ctx context.Context, host string, port int, method, path string, he
 	d := net.Dialer{Timeout: timeout}
 	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
-		return nil, err
+		// A dial error is the only failure that says the target could not
+		// be reached; it is marked so runHTTP can tell it apart (#157).
+		return nil, &connError{err}
 	}
 	defer conn.Close()
 	defer closeOnDone(ctx, conn)()
@@ -441,13 +465,15 @@ func Run(ctx context.Context, p contract.Probe, t Target) Result {
 	default:
 		err = fmt.Errorf("unknown probe kind %q", p.Kind())
 	}
-	transport := false
+	transport, skipped := false, false
 	if err != nil {
 		ok, detail = false, err.Error()
 		var ce *connError
 		transport = errors.As(err, &ce)
+		var ue *unpublishedError
+		skipped = errors.As(err, &ue)
 	}
-	return Result{Kind: p.Kind(), OK: ok, Detail: detail, Transport: transport, Elapsed: time.Since(started)}
+	return Result{Kind: p.Kind(), OK: ok, Detail: detail, Transport: transport, Skipped: skipped, Elapsed: time.Since(started)}
 }
 
 func runHTTP(ctx context.Context, s *contract.HTTPProbe, t Target) (bool, string, error) {
@@ -460,11 +486,19 @@ func runHTTP(ctx context.Context, s *contract.HTTPProbe, t Target) (bool, string
 	}
 	port, err := t.dialPort(s.Port)
 	if err != nil {
-		return false, "", fmt.Errorf("%s -> %v", path, err)
+		return false, "", fmt.Errorf("%s -> %w", path, err)
 	}
 	resp, err := RawHTTP(ctx, t.Host, port, s.Method, path, s.Headers, s.Body, secs(s.Timeout, 10*time.Second), t.portScheme(s.Port) == "https")
 	if err != nil {
-		return false, "", &connError{fmt.Errorf("%s -> %v", path, err)}
+		// #157: only a failed dial means this machine could not reach the
+		// target. A connection that then fails (a bad status line, a TLS
+		// error, an empty reply) is the target's answer, and must not be
+		// hidden behind "could not verify from this machine".
+		var ce *connError
+		if errors.As(err, &ce) {
+			return false, "", &connError{fmt.Errorf("%s -> %v", path, err)}
+		}
+		return false, "", fmt.Errorf("%s -> %v", path, err)
 	}
 	var problems []string
 	if s.Status != nil && resp.Status != *s.Status {
@@ -505,7 +539,7 @@ func runExec(ctx context.Context, s *contract.ExecProbe, t Target) (bool, string
 	}
 	code, out, err := t.Exec(ctx, t.Container, s.Run, secs(s.Timeout, 30*time.Second))
 	if err != nil {
-		return false, "", fmt.Errorf("exec %q -> %v", s.Run, err)
+		return false, "", fmt.Errorf("exec %q -> %v%s", s.Run, err, execOutput(out))
 	}
 	want := 0
 	if s.ExpectExit != nil {
@@ -519,9 +553,30 @@ func runExec(ctx context.Context, s *contract.ExecProbe, t Target) (bool, string
 		problems = append(problems, fmt.Sprintf("stdout !~ /%s/", s.StdoutMatches))
 	}
 	if len(problems) > 0 {
-		return false, fmt.Sprintf("exec %q -> %s", s.Run, strings.Join(problems, "; ")), nil
+		return false, fmt.Sprintf("exec %q -> %s%s", s.Run, strings.Join(problems, "; "), execOutput(out)), nil
 	}
 	return true, fmt.Sprintf("exec %q -> ok", s.Run), nil
+}
+
+// execOutputMax bounds how much of a failed exec's output its detail quotes.
+const execOutputMax = 512
+
+// execOutput is the "; output: ..." suffix of a failed exec's detail (#146):
+// the command's combined stdout and stderr, trimmed and truncated, or "" when
+// it printed nothing.
+func execOutput(out string) string {
+	out = strings.TrimSpace(out)
+	if out == "" {
+		return ""
+	}
+	if len(out) > execOutputMax {
+		cut := execOutputMax
+		for cut > 0 && !utf8.RuneStart(out[cut]) {
+			cut--
+		}
+		return fmt.Sprintf("; output (first %d of %d bytes): %q", cut, len(out), out[:cut])
+	}
+	return fmt.Sprintf("; output: %q", out)
 }
 
 func runTCP(ctx context.Context, s *contract.TCPProbe, t Target) (bool, string, error) {
@@ -532,8 +587,9 @@ func runTCP(ctx context.Context, s *contract.TCPProbe, t Target) (bool, string, 
 	dport, err := t.dialPort(s.Port)
 	if err != nil {
 		// Not reachable from here at all: neither "open" nor "closed" can be
-		// asserted, so a closed: probe must not pass by default.
-		return false, "", fmt.Errorf("tcp %d -> %v", port, err)
+		// asserted, so a closed: probe must not pass by default; Run marks it
+		// skipped.
+		return false, "", fmt.Errorf("tcp %d -> %w", port, err)
 	}
 	timeout := secs(s.Timeout, 10*time.Second)
 	d := net.Dialer{Timeout: timeout}
@@ -542,17 +598,26 @@ func runTCP(ctx context.Context, s *contract.TCPProbe, t Target) (bool, string, 
 		defer conn.Close()
 	}
 	// A port proxy accepts for a port nothing listens on, then closes: that
-	// connection does not make the port open.
+	// connection does not make the port open. #151: only host mode
+	// (PortMap set) dials a port proxy; elsewhere the connection reaches the
+	// container itself, so an accept means something listens, even if it
+	// closes at once (a tcpwrapped service).
 	var early []byte
 	listening := err == nil
 	if listening {
 		early, listening = checkListener(conn, min(ListenerGrace, timeout))
+		listening = listening || t.PortMap == nil
 	}
 	if s.Closed {
-		// Asserting the port is NOT open: a dial error (refused/unreachable) is
-		// the expected result; a successful connection is the failure.
+		// Asserting the port is NOT open: only a refused connection (or a
+		// proxy that accepts and closes) proves it. #146: a timeout or no
+		// route says nothing about the port, only that this machine cannot
+		// reach the target, so it is a transport failure, not a pass.
 		if err != nil {
-			return true, fmt.Sprintf("tcp %d closed as expected (%v)", port, err), nil
+			if ctx.Err() == nil && isConnRefused(err) {
+				return true, fmt.Sprintf("tcp %d closed as expected (%v)", port, err), nil
+			}
+			return false, "", &connError{fmt.Errorf("tcp %d -> %v (cannot tell whether it is closed)", port, err)}
 		}
 		if !listening {
 			return true, fmt.Sprintf("tcp %d closed as expected (%s)", port, errNotListening), nil
@@ -575,10 +640,12 @@ func runTCP(ctx context.Context, s *contract.TCPProbe, t Target) (bool, string, 
 		}
 	}
 	// The listener check may already hold the greeting. Read on when a reply
-	// to send is due, when nothing arrived yet, or when the greeting so far
-	// does not match banner_matches (it may continue in later segments). A
-	// timeout yields an empty banner, which may be the expected result.
-	if s.Send != "" || len(early) == 0 || (s.BannerMatches != "" && !matchDotAll(s.BannerMatches, banner)) {
+	// to send is due or the greeting so far does not match banner_matches (it
+	// may continue in later segments). #151: with neither there is nothing to
+	// wait for: a server that waits for the client to speak first (HTTP,
+	// redis, databases) would hold the probe for its whole timeout. A timeout
+	// yields an empty banner, which may be the expected result.
+	if s.Send != "" || (s.BannerMatches != "" && !matchDotAll(s.BannerMatches, banner)) {
 		banner = readUntilFrom(conn, early, 4096, s.BannerMatches, deadline)
 	}
 	if err := ctx.Err(); err != nil {
@@ -597,7 +664,7 @@ func runNet(ctx context.Context, s *contract.NetProbe, t Target) (bool, string, 
 	}
 	dport, err := t.dialPort(s.Port)
 	if err != nil {
-		return false, "", fmt.Errorf("net %d -> %v", port, err)
+		return false, "", fmt.Errorf("net %d -> %w", port, err)
 	}
 	timeout := secs(s.Timeout, 15*time.Second)
 	d := net.Dialer{Timeout: timeout}
@@ -665,9 +732,20 @@ func readUntil(conn net.Conn, max int, expect string, deadline time.Time) string
 	return readUntilFrom(conn, nil, max, expect, deadline)
 }
 
+// maxRead bounds one read, as the contract bounds a net step's read: (the
+// decoder rejects more; this keeps a contract that bypassed it from
+// allocating gigabytes or panicking in make).
+const maxRead = 65536
+
 // readUntilFrom is readUntil continuing from bytes already read (got), which
-// count toward max and toward matching expect.
+// count toward max and toward matching expect. max is clamped to 0..maxRead.
 func readUntilFrom(conn net.Conn, got []byte, max int, expect string, deadline time.Time) string {
+	if max > maxRead {
+		max = maxRead
+	}
+	if max < 0 {
+		max = 0
+	}
 	defer func() { _ = conn.SetReadDeadline(deadline) }()
 	_ = conn.SetReadDeadline(deadline)
 	got = append([]byte(nil), got...)
@@ -725,9 +803,12 @@ func FormatResults(rs []Result) string {
 		if i > 0 {
 			b.WriteByte('\n')
 		}
-		if r.OK {
+		switch {
+		case r.OK:
 			b.WriteString("ok   ")
-		} else {
+		case r.Skipped:
+			b.WriteString("skip ")
+		default:
 			b.WriteString("FAIL ")
 		}
 		b.WriteString(r.Detail)
@@ -776,13 +857,20 @@ func checkListener(conn net.Conn, grace time.Duration) ([]byte, bool) {
 	return nil, false
 }
 
-// Reachability tells whether host:port is open, refused, or unreachable. A
-// connection a port proxy accepts and then closes at once counts as refused:
-// the address answers, but nothing listens yet.
-func Reachability(host string, port int, timeout time.Duration) Reach {
+// Reachability tells whether host:port is open, refused, or unreachable.
+// proxied says host:port is a host-published port held by a port proxy (host
+// exposure mode): then a connection the proxy accepts and closes at once counts
+// as refused, since the address answers but nothing listens yet. Elsewhere
+// (#157) the connection reaches the target itself, so an accept means
+// something listens even if it closes at once (a tcpwrapped service), the
+// same rule as a tcp probe.
+func Reachability(host string, port int, timeout time.Duration, proxied bool) Reach {
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), timeout)
 	if err == nil {
 		defer conn.Close()
+		if !proxied {
+			return Open
+		}
 		if _, ok := checkListener(conn, min(ListenerGrace, timeout)); !ok {
 			return Refused
 		}
@@ -811,47 +899,56 @@ func isConnRefused(err error) bool {
 }
 
 // WaitForPort polls until something listens on host:port or the deadline
-// passes. A connection that a port proxy accepts and closes at once does not
-// count (see checkListener).
-func WaitForPort(ctx context.Context, host string, port int, timeout time.Duration) bool {
+// passes. proxied is as for Reachability: through a port proxy, a connection
+// accepted and closed at once does not count (see checkListener); elsewhere
+// any accepted connection does. No attempt runs past the deadline.
+func WaitForPort(ctx context.Context, host string, port int, timeout time.Duration, proxied bool) bool {
 	deadline := time.Now().Add(timeout)
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
-	for time.Now().Before(deadline) {
-		if ctx.Err() != nil {
+	for {
+		left := time.Until(deadline)
+		if left <= 0 || ctx.Err() != nil {
 			return false
 		}
-		d := net.Dialer{Timeout: 2 * time.Second}
+		d := net.Dialer{Timeout: min(2*time.Second, left)}
 		conn, err := d.DialContext(ctx, "tcp", addr)
 		if err == nil {
-			_, ok := checkListener(conn, ListenerGrace)
+			ok := true
+			if proxied {
+				_, ok = checkListener(conn, min(ListenerGrace, max(time.Until(deadline), time.Millisecond)))
+			}
 			conn.Close()
 			if ok {
 				return true
 			}
 		}
-		if !pause(ctx, 500*time.Millisecond) {
+		if !pause(ctx, min(500*time.Millisecond, max(time.Until(deadline), 0))) {
 			return false
 		}
 	}
-	return false
 }
 
-// WaitForHTTP polls an HTTP path until it answers with the wanted status (0 = any).
+// waitForHTTPAttempt is the longest one WaitForHTTP request may take.
+const waitForHTTPAttempt = 5 * time.Second
+
+// WaitForHTTP polls an HTTP path until it answers with the wanted status (0 =
+// any). Each request is clamped to the time left (#157), so the wait does not
+// overrun timeout by a request's length.
 func WaitForHTTP(ctx context.Context, host string, port int, scheme, path string, want int, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if ctx.Err() != nil {
+	for {
+		left := time.Until(deadline)
+		if left <= 0 || ctx.Err() != nil {
 			return false
 		}
-		resp, err := RawHTTP(ctx, host, port, "GET", path, nil, "", 5*time.Second, scheme == "https")
+		resp, err := RawHTTP(ctx, host, port, "GET", path, nil, "", min(waitForHTTPAttempt, left), scheme == "https")
 		if err == nil && (want == 0 || resp.Status == want) {
 			return true
 		}
-		if !pause(ctx, time.Second) {
+		if !pause(ctx, min(time.Second, max(time.Until(deadline), 0))) {
 			return false
 		}
 	}
-	return false
 }
 
 // pause sleeps for d, returning false early when ctx ends.

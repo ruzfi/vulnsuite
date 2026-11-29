@@ -85,11 +85,20 @@ var envKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*$`)
 // line: a plain variable name and a value without control characters (a
 // newline would start a new Dockerfile instruction).
 func CheckEnv(k, v string) error {
-	if !envKeyRe.MatchString(k) {
-		return fmt.Errorf("variable name %q must match %s", k, envKeyRe)
+	if err := CheckEnvKey(k); err != nil {
+		return err
 	}
 	if hasControl(v) {
 		return fmt.Errorf("value of %s must not contain newlines or other control characters", k)
+	}
+	return nil
+}
+
+// CheckEnvKey validates an environment variable name: a plain, portable name
+// (no "=", not empty).
+func CheckEnvKey(k string) error {
+	if !envKeyRe.MatchString(k) {
+		return fmt.Errorf("variable name %q must match %s", k, envKeyRe)
 	}
 	return nil
 }

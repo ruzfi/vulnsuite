@@ -184,16 +184,20 @@ func TestSequenceRestartUsesReadyTimeoutAndReseeds(t *testing.T) {
 
 // untrackStepPID returns the command trackStepPID wrapped, or ok false.
 func untrackStepPID(wrapped string) (command, pidFile string, ok bool) {
-	rest, found := strings.CutPrefix(wrapped, "sh -c '")
+	const pre, mid = "c='", "'; if command -v setsid >/dev/null 2>&1; then setsid sh -c \"$c\" & p=$!; g=g; else sh -c \"$c\""
+	rest, found := strings.CutPrefix(wrapped, pre)
 	if !found {
 		return "", "", false
 	}
-	end := strings.LastIndex(rest, `' & p=$!; echo "$p" > '`)
+	end := strings.Index(rest, mid)
 	if end < 0 {
 		return "", "", false
 	}
 	command = strings.ReplaceAll(rest[:end], `'\''`, "'")
-	tail := rest[end+len(`' & p=$!; echo "$p" > '`):]
+	_, tail, found := strings.Cut(rest, `echo "$p $g" > '`)
+	if !found {
+		return "", "", false
+	}
 	pidFile, _, _ = strings.Cut(tail, "'")
 	return command, pidFile, trackStepPID(command, pidFile) == wrapped
 }
@@ -258,6 +262,34 @@ func TestSequenceExpectLogLongLinesPastCap(t *testing.T) {
 	}
 }
 
+// #151 item 1: the wrapper holds the command once, so a step of 64-128 KiB
+// (one argument is capped at 128 KiB on Linux) still fits in one argument.
+func TestTrackStepPIDCommandOnce(t *testing.T) {
+	marker := "UNIQUE-STEP-MARKER-" + strings.Repeat("y", 70<<10)
+	w := trackStepPID("echo '"+marker+"'", "/tmp/.vulnsuite-step-x")
+	if n := strings.Count(w, "UNIQUE-STEP-MARKER-"); n != 1 {
+		t.Fatalf("command appears %d times in the wrapper, want 1", n)
+	}
+	if len(w) > 80<<10 {
+		t.Errorf("wrapper is %d bytes for a 70 KiB command", len(w))
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		return
+	}
+	pidFile := filepath.Join(t.TempDir(), "step.pid")
+	out, err := exec.Command(sh, "-c", trackStepPID("echo '"+marker+"'", pidFile)).Output()
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if strings.TrimSpace(string(out)) != marker {
+		t.Errorf("output is %d bytes, want the marker", len(out))
+	}
+}
+
 // #136 item 4: the wrapper keeps the command's output, exit code and quoting
 // under a real sh, removes its PID file when the command ends, and the kill
 // stops a command still running.
@@ -299,9 +331,7 @@ func TestTrackStepPIDShell(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	f := shellQuote(pidFile)
-	kill := fmt.Sprintf(`p=$(cat %s 2>/dev/null) && kill -9 "$p" 2>/dev/null; rm -f %s`, f, f)
-	if out, err := exec.Command(sh, "-c", kill).CombinedOutput(); err != nil {
+	if out, err := exec.Command(sh, "-c", killStepScript(pidFile)).CombinedOutput(); err != nil {
 		t.Fatalf("kill: %v %s", err, out)
 	}
 	_ = run.Wait()
@@ -338,7 +368,7 @@ func TestSequenceKillsStepLeftRunning(t *testing.T) {
 			}
 		}
 	}
-	if pidFile == "" || !strings.Contains(kills[0], shellQuote(pidFile)) {
+	if pidFile == "" || kills[0] != f.driver+": "+killStepScript(pidFile) {
 		t.Errorf("kill %q does not use the step's PID file %q", kills[0], pidFile)
 	}
 }

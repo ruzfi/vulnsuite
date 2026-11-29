@@ -15,16 +15,38 @@ relative to that folder, so a template is self-contained.
 Unknown fields are rejected, and so is a value of the wrong type: a quoted
 number where an integer is expected (`container: "80"`), a number or `null`
 where a string is expected (`summary: 123`, an `environment` value of `1`,
-`true` or `null` -- quote it: `FOO: "1"`). A file must hold a single YAML
+`true` or `null` -- quote it: `FOO: "1"`). The keys of a map (`environment`,
+`build_args`, a state's `sidecars`) must be strings too: `1:` or `~:` is
+rejected; quote it. A file must hold a single YAML
 document. YAML anchors, aliases and merge keys (`<<: *base`) may be used; a
 value reached through one must have the type required where it is used, and a
-merged key must be a field of the mapping it is merged into. Each anchor name
+merged key must be a field of the mapping it is merged into. A key the mapping
+writes itself overrides a merged one, on any mapping
+(`http: { <<: *root, status: 404 }`), but it must be written after the `<<`,
+and a key two merged mappings both bring (`<<: [*a, *b]`) must be overridden
+in the mapping: YAML readers differ on which value wins in those cases, so
+they are rejected rather than read one way. Each anchor name
 may be defined once, before any alias to it, and the document with every alias
-expanded may hold at most 100,000 nodes. A required string may not be empty
+expanded may hold at most 100,000 nodes. These rules are checked before the
+document is decoded, by `validate` and by every command that reads the
+templates tree (`list`, `info`, `run <id>`), so a malformed contract is an error
+there rather than a hang. Tags may be only the core ones that restate a value's
+type (`!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq`, `!!map`), on a
+value of that type; a local tag (`!x`), any other tag, and a tag with no value
+after it (`ports: !!seq` and nothing more) are rejected. A tagged value has its
+tag's type: `summary: !!str 123` is the string `"123"` (and `!!str 0x10` the
+string `"0x10"`), while `container: !!str 80` is a string where an integer is
+required, and `container: !!float 80` a number, both errors. A required string may not be empty
 (`summary` may not be blank either): `base.image`, `base.repo`, `base.commit`,
 a sidecar's `name` and `image` (or its `build.context`), a per-state sidecar `image`, and the `run` of a
-`seed` step or an `exec` probe. A base key the base kind does not allow is
-rejected even with an empty value (`context: ""` on an image base). The machine-readable form of this document is
+`seed` step or an `exec` probe. An optional string whose value has a format may
+not be written empty either -- leave the key out instead: `base.digest`,
+`base.dockerfile`, `service.user`, `service.healthcheck.timeout`, a sidecar's
+or a per-state sidecar's `digest`, a state's `digest` and `patch`, an overlay
+`mode`, `metadata.disclosed`, `group` and `variant`, and
+`requires.probe.timeout`. A base key the base kind does not allow is
+rejected even with an empty value (`context: ""` on an image base), and so is a
+state `image` on a source or build base. The machine-readable form of this document is
 [`schemas/contract.schema.json`](../schemas/contract.schema.json); the loader
 enforces the same rules.
 
@@ -33,7 +55,9 @@ Discovery walks the templates tree and takes at most one contract per folder
 enters dot-directories (`.git`, `.github`, ...) or `node_modules`, skips a
 template's own `files/`, `patches/` and `src/` (only inside a folder that holds
 a contract, so a category may be called `files`), and follows symlinked
-directories once.
+directories once, and only when the link resolves inside the folder being
+walked (the templates root, or the folder named on the command line): a link
+out of the tree, such as `x -> /`, is skipped.
 
 ## Top level
 
@@ -86,7 +110,17 @@ base: { kind: build, context: src, dockerfile: Dockerfile, build_args: {} }
   `docker manifest inspect <image> -v | grep -m1 digest` or `docker buildx imagetools inspect <image>`.
 - `source` pins `commit` to a full 40-character (or 64-character SHA-256)
   commit id; a branch or tag is unpinned, an abbreviated id a `short-commit`
-  warning. The state's `patch` is applied on top.
+  warning. The state's `patch` is applied on top. The repository is cloned
+  and checked out with LF line endings on every host (`core.autocrlf=false`,
+  `core.eol=lf`), so a Windows git configured for CRLF does not rewrite its
+  scripts. A patch is applied with `git apply`, which allows no fuzz; when
+  that fails and GNU patch is on `PATH`, it is retried with GNU patch, which
+  applies with fuzz and refuses absolute paths, `..` and writes through a
+  symbolic link (patch files with absolute or `..` targets are rejected
+  before either runs: the `---`/`+++`, `diff --git`, `rename from`/`to` and
+  `copy from`/`to` headers are read, git's quoted form `"a/\056\056/x"`
+  included). Without GNU patch (BSD patch on macOS) the build fails
+  with `git apply`'s error.
 - Per-state `image` overrides and every sidecar image (`service.sidecars`
   and per-state `sidecars` overrides) must pin `digest` too
   (`unpinned-state-image`, `unpinned-sidecar`; `-allow-unpinned` downgrades
@@ -101,9 +135,9 @@ base: { kind: build, context: src, dockerfile: Dockerfile, build_args: {} }
 | --- | --- |
 | `ports` | required; `{ container: 80, protocol: http }`. Protocols: `http`, `https`, `tcp`, `ssh`, `ftp`, `smtp`, `redis`, `mysql`, `postgres`. The first HTTP port (else the first port) is the **primary** port a scanner is pointed at, always published. Add `publish: true` to a secondary port to publish it too (host mode) and include it in scanner target lists; unmarked secondary ports stay internal. Container ports must be unique. |
 | `command` | string or list; overrides the image command |
-| `environment` | map; merged with the state's environment (state wins) |
-| `healthcheck` | `{ http: { path, status }, timeout: 60s }` or `{ tcp: { port }, timeout }`; `timeout` is `<n>s|m|h`. When the target cannot be reached from the machine running vulnsuite, it is checked from inside the target: the port must be listening, and an `http` check uses `curl` if the image has it |
-| `sidecars` | helper containers `{ name, image, digest, command, environment }` (names unique) started with each target state on a private network shared only with that state's target, reachable there by `name` in every exposure mode; each state gets its own sidecars (`command` sets the container command, e.g. a `server ...` arg list for a clustered node). Instead of `image`/`digest` a sidecar may have a `build: { context, dockerfile, build_args }` to run an image built from the template, e.g. a driver or fake-DNS sidecar that runs the template's own scripts: exactly one of `image` and `build` is set, and a `build` takes no `digest`. See **Built sidecars** below |
+| `environment` | map; merged with the state's environment (state wins). Names must match `^[A-Za-z_][A-Za-z0-9_.-]*$` (also for a sidecar's `environment`); values may contain newlines |
+| `healthcheck` | `{ http: { path, status }, timeout: 60s }` or `{ tcp: { port }, timeout }` (not both: an `http` check uses the primary port); `timeout` is `<n>s|m|h`, greater than 0 and at most `24h` (default 60s). When the target cannot be reached from the machine running vulnsuite, it is checked from inside the target: the port must be listening, and an `http` check uses `curl` if the image has it |
+| `sidecars` | helper containers `{ name, image, digest, command, environment }` (names unique, matching `^[A-Za-z0-9][A-Za-z0-9_.-]*$`: a name is part of the sidecar's container name and its network alias) started with each target state on a private network shared only with that state's target, reachable there by `name` in every exposure mode; each state gets its own sidecars (`command` sets the container command, e.g. a `server ...` arg list for a clustered node). Instead of `image`/`digest` a sidecar may have a `build: { context, dockerfile, build_args }` to run an image built from the template, e.g. a driver or fake-DNS sidecar that runs the template's own scripts: exactly one of `image` and `build` is set, and a `build` takes no `digest`. See **Built sidecars** below |
 | `user` | run-as `uid` or `uid:gid` |
 | `cap_add` / `cap_drop` | Linux capabilities, e.g. `cap_drop: [ALL]` then `cap_add: [CAP_NET_BIND_SERVICE]` |
 | `sanitizer` | `{ log_dir: /var/log/asan }`: the directory a sanitizer-instrumented target writes its reports to, read by a `sequence`'s `expect_sanitizer` steps. An absolute, canonical plain path (the characters of `overlay[].dest`, no `..`, `.`, `//` or trailing `/`, not `/`). Point the runtime at it yourself (`ASAN_OPTIONS=...:log_path=/var/log/asan/asan`) and create it writable by every user in the image. Not part of the image hash |
@@ -166,7 +200,8 @@ replaced, the service's `user` and environment, no network, no capabilities and
 none of the service's devices. Exit 0 runs the target; a non-zero exit
 **skips** it with `reason` (never fails it), in `run` and `build` alike (`build`
 then neither counts nor pushes the image). A probe that cannot run at all -- the
-image has no `/bin/sh`, or it outlives `timeout` (`<n>s|m|h`, default 30s) --
+image has no `/bin/sh`, or it outlives `timeout` (`<n>s|m|h`, greater than 0
+and at most 24h, default 30s) --
 fails the target instead: that is a broken template, not a host that lacks
 something. `run` probes each target as it reaches it; `build` probes each
 state's image once it is built.
@@ -184,7 +219,7 @@ scanner's discrimination cannot be checked). Each state:
 
 | Field | Notes |
 | --- | --- |
-| `image` / `digest` | per-state image override — the cheapest "patched": a newer tag. `image` bases only: a `source` or `build` base builds every state from its own checkout or context, so a state `image` (or `digest`) there is a schema error; make the states differ with a `patch` or `overlay` |
+| `image` / `digest` | per-state image override — the cheapest "patched": a newer tag. `digest` pins that `image` and needs it: a state `digest` without `image` is rejected (it would be ignored, and the state would run the base image). `image` bases only: a `source` or `build` base builds every state from its own checkout or context, so a state `image` (or `digest`) there is a schema error; make the states differ with a `patch` or `overlay` |
 | `patch` | a git patch applied to a `source` or `build` base |
 | `overlay` | `[{ src, dest, mode }]` files from the template baked into the image (`image` base) or written into the build context (`source`/`build` base). `src` is relative to the template folder; `dest` is an absolute path in the image for an `image` base, or a path in the build context for a `source`/`build` base. `mode` (e.g. `"0755"`) is set on the file in the build context and kept by `COPY`, so it also works on a non-root or shell-less base. See **Paths** below. |
 | `environment` | baked into built images and passed at run time. Names must match `^[A-Za-z_][A-Za-z0-9_.-]*$`; values may not contain newlines or other control characters (they become Dockerfile `ENV` lines; `$` is kept literally). |
@@ -273,7 +308,7 @@ demonstrate the *impact* from the advisory, not a matcher.
     port: 6379
     send: "PING\r\n"
     banner_matches: "\\+PONG"
-    closed: true                  # instead: assert the port is NOT open (refused/unreachable is a pass)
+    closed: true                  # instead: assert the port is NOT open (only a refused connection is a pass)
 - net:                            # scripted multi-step dialogue over one connection
     port: 21
     steps:
@@ -288,14 +323,37 @@ demonstrate the *impact* from the advisory, not a matcher.
     stdout_matches: "root:"
 ```
 
-A port counts as open, for a `tcp` probe and for a `tcp` (or default)
-healthcheck, only when something listens on it. A connection that is accepted
-and then closed within 300ms without a byte counts as closed: in host exposure
-mode the published port is held by Docker's port proxy, which accepts before the
-service listens in the container. A server that greets the client, or one that
-waits for the client to speak first, counts as open.
+An `exec` probe's `stdout_matches` is matched against the command's stdout
+and stderr together: the engine returns the exec's two streams combined, so
+anchor the pattern on text only the success case prints. When an `exec` probe
+or sequence step fails, its detail quotes the command's output (the first
+512 bytes).
 
-The `net` probe runs an ordered send/expect dialogue over a single TCP connection (optionally TLS), for multi-step protocols -- FTP SITE commands, SMTP, line protocols -- that a one-shot `tcp` probe cannot express. Each step optionally sends bytes, then reads the response and asserts `expect` (regex must match) and/or `expect_absent`. A response is read across TCP segments: reading stops once `expect` matches, after `read` bytes (default 4096), when the server closes, after 500ms without more data, or at the probe timeout. So a multi-line reply (`220-Welcome` then `220 ready`) is judged whole and none of it leaks into the next step. A `tcp` probe reads its banner the same way, up to `banner_matches`. The connection is TLS when `tls: true` is set or when the probed port is declared `protocol: https` (the primary port when `port` is left out); a dialogue with any other port, e.g. SMTP on 25 of an https target, stays plain.
+A `closed: true` probe passes only when the connection is refused, or
+accepted and closed at once by a port proxy (below). A dial that times out,
+finds no route or cannot resolve the host proves nothing about the port, so
+it counts as "could not verify from here", not as a pass.
+
+In `-expose host` mode only published ports (the primary and any `publish:
+true` port) are reachable from the machine running vulnsuite. A network probe,
+or a `sequence` with a network step, that names any other container port is
+skipped (`skip` in the verify detail, `skipped` in `-json`): it neither passes
+nor fails. As when the target cannot be reached at all, a failing probe still
+fails verify; otherwise verify is reported as skipped (not verified), not as
+passed. Publish the port, or run with `-expose internal`, to check it.
+
+A port counts as open, for a `tcp` probe and for a `tcp` (or default)
+healthcheck, only when something listens on it. In host exposure mode a
+connection that is accepted and then closed within 300ms without a byte counts
+as closed: the published port is held by Docker's port proxy, which accepts
+before the service listens in the container. In `internal` and `macvlan` mode
+there is no proxy, so such a connection means something listens (a
+tcpwrapped service counts as open). A server that greets the client, or one
+that waits for the client to speak first, counts as open. A `tcp` probe with
+neither `send` nor `banner_matches` does not wait for a banner: once the port
+counts as open it passes, after at most 300ms.
+
+The `net` probe runs an ordered send/expect dialogue over a single TCP connection (optionally TLS), for multi-step protocols -- FTP SITE commands, SMTP, line protocols -- that a one-shot `tcp` probe cannot express. Each step optionally sends bytes, then reads the response and asserts `expect` (regex must match) and/or `expect_absent`. A response is read across TCP segments: reading stops once `expect` matches, after `read` bytes (1-65536, default 4096; to send without reading a response, write `no_read: true` rather than `read: 0`), when the server closes, after 500ms without more data, or at the probe timeout. So a multi-line reply (`220-Welcome` then `220 ready`) is judged whole and none of it leaks into the next step. A `tcp` probe reads its banner the same way, up to `banner_matches`. The connection is TLS when `tls: true` is set or when the probed port is declared `protocol: https` (the primary port when `port` is left out); a dialogue with any other port, e.g. SMTP on 25 of an https target, stays plain.
 
 HTTP probes are sent over a raw socket so the request line is exactly what the
 template says. Chunked responses are decoded. A probe speaks the scheme of the
@@ -384,11 +442,11 @@ attempt `timeout`:
 
 | Step | At run time |
 | --- | --- |
-| `exec` | in the target, or in the sidecar `container` of the same state. Default `expect_exit` 0 and `timeout` 30 s, as for an `exec` probe |
+| `exec` | in the target, or in the sidecar `container` of the same state. Default `expect_exit` 0 and `timeout` 30 s, as for an `exec` probe. A step that fails while still running (its timeout, the attempt timeout, the freeze cap) is killed with its whole process tree, so a pipeline or background job cannot finish during the next attempt: in its own process group when the image has `setsid`, otherwise by walking `/proc` |
 | `freeze` / `resume` | `docker pause` / `unpause` of the target container, never a sidecar |
 | `sleep` | waits, cut short by the attempt timeout |
 | `http`, `tcp`, `net` | against the same address the other probes use. When this machine cannot reach the target (internal mode on Docker Desktop, macvlan, a remote daemon's loopback) the step cannot run and the attempt is not reached, with the same explanation as skipped network probes |
-| `expect_sanitizer` | reads the files in `log_dir` that are new or changed since the attempt started (only the appended part of a file that grew; at most 1 MiB per file, so a file that was already past 1 MiB yields nothing new; at most 4096 files and 64 MiB in all, past which the attempt is not reached) and parses every `ERROR: <Name>Sanitizer: <description>` report in them (AddressSanitizer, LeakSanitizer, and others in that format), and every `WARNING: ThreadSanitizer:` or `WARNING: MemorySanitizer:` report. `kind` matches the report's `SUMMARY` class or a word of its description (`attempting double-free` is a `double-free`). A ThreadSanitizer class is its words joined by `-` (`data race` is `data-race`, `lock-order-inversion`), and a LeakSanitizer report's class is `leak`; `frame` must match a frame of the report's first stack (the faulting access, up to the first blank line), written as `func file:line`. A report is written after resume, so the step waits up to 5 s for a matching one; `none` watches the whole 5 s and fails on the first report |
+| `expect_sanitizer` | reads the files in `log_dir` that are new or changed since the attempt started (only the appended part of a file that grew; at most 1 MiB per file, so a file that was already past 1 MiB yields nothing new; at most 4096 files and 64 MiB in all, past which the attempt is not reached) and parses every `ERROR: <Name>Sanitizer: <description>` report in them (AddressSanitizer, LeakSanitizer, and others in that format), every `WARNING: ThreadSanitizer:` or `WARNING: MemorySanitizer:` report, and every UndefinedBehaviorSanitizer `file:line:col: runtime error: <description>` report (or a lone `SUMMARY: UndefinedBehaviorSanitizer:` line). `kind` matches the report's `SUMMARY` class or a word of its description (`attempting double-free` is a `double-free`). A UBSan report's class is `undefined-behavior`, and its description's leading words joined by `-` match too (`signed integer overflow: ...` is a `signed-integer-overflow`, `shift exponent 40 is too large` a `shift-exponent`); its first stack is printed only with `UBSAN_OPTIONS=print_stacktrace=1`, and without one the report's source location is its only frame. Point UBSan's `log_path` at `log_dir` too (with `-fsanitize=address,undefined` it shares ASan's). A ThreadSanitizer class is its words joined by `-` (`data race` is `data-race`, `lock-order-inversion`), and a LeakSanitizer report's class is `leak`; `frame` must match a frame of the report's first stack (the faulting access, up to the first blank line), written as `func file:line`. A report is written after resume, so the step waits up to 5 s for a matching one; `none` watches the whole 5 s and fails on the first report |
 | `expect_log` | the regexp (dot matches newline) against what the target logged since the attempt started, waiting up to 5 s for it |
 
 Every attempt ends as exactly one of:
@@ -464,6 +522,9 @@ own:
   (nested ones too, like the content hash) is left out, and a
   `.dockerignore` at the context root is honoured with Docker's pattern rules.
   The Dockerfile and `.dockerignore` are always sent, as with `docker build`.
+  File modes travel as they are on disk, except from Windows, which has no
+  exec bit: there every entry is sent as `(mode & 0755) | 0111`, as the
+  Docker CLI does, so an `entrypoint.sh` stays executable.
 - `overlay[].dest` is a plain path: letters, digits and `. _ @ % + = : , / -`,
   no whitespace, quotes, `$` or control characters, no `..` segments, and not
   `/` itself. It names the file, so it may not end in `/` or `/.` (an `image`
@@ -484,7 +545,8 @@ rather than failed; use `-expose host` or scan from a container.
 
 | Rule | Level | Meaning |
 | --- | --- | --- |
-| `unpinned-base` | error (warning with `-allow-unpinned`) | image has no digest / source has no commit, or a commit that is not a commit id (a branch or tag) |
+| `unpinned-base` | error (warning with `-allow-unpinned`) | image has no digest / source has no commit, or a commit that is not a commit id (a branch or tag). An inline digest (`image@sha256:...`) must be a full `sha256:` and 64 hex digits; a malformed one (`nginx@sha256:abc`) is rejected when the contract is parsed |
+| `digest-conflict` | error | an image (base, state, sidecar or state sidecar override) writes an inline `@sha256:` digest that differs from its `digest` field; the field wins, so the inline one is never used |
 | `unpinned-state-image` | error (warning with `-allow-unpinned`) | a state's `image` override has no digest |
 | `unpinned-sidecar` | error (warning with `-allow-unpinned`) | a sidecar image, or a state's sidecar override, has no digest (a sidecar with a `build` is pinned by its content) |
 | `short-commit` | warning | `base.commit` is an abbreviated commit id; use the full SHA |

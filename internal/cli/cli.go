@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"text/tabwriter"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ruzfi/vulnsuite/pkg/engine"
@@ -79,6 +80,10 @@ func (g *Global) addFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&g.Quiet, "q", g.Quiet, "less output")
 }
 
+// pingTimeout bounds the first contact with the container engine (a var for
+// tests).
+var pingTimeout = 30 * time.Second
+
 // Store resolves the templates directory into a loader.Store.
 func (g *Global) Store() (*loader.Store, error) {
 	dir, err := templates.Resolve(g.TemplatesDir)
@@ -96,11 +101,24 @@ func (g *Global) Engine(ctx context.Context) (engine.Engine, error) {
 	if g.engine != nil {
 		return g.engine, nil
 	}
+	// $VULNSUITE_ENGINE is checked here, when an engine is actually needed,
+	// so a bad value does not break -version, help or offline commands
+	// (#159). A bad -engine flag was already refused at parse time.
+	if _, err := engines.Resolve(g.EngineKind); err != nil {
+		return nil, usageError{err.Error()}
+	}
 	e, err := engines.New(g.EngineKind, g.DockerHost)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := e.Ping(ctx); err != nil {
+	// A listener that accepts connections but never answers would otherwise
+	// hang every command: the first contact has a deadline, on either engine.
+	pctx, cancel := context.WithTimeout(ctx, pingTimeout)
+	defer cancel()
+	if _, err := e.Ping(pctx); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return nil, fmt.Errorf("container engine did not answer within %s: %w", pingTimeout, err)
+		}
 		return nil, err
 	}
 	g.engine = e
@@ -176,7 +194,23 @@ func mainWithEngine(ctx context.Context, eng engine.Engine, args []string, stdou
 		fmt.Fprintln(stderr, "vulnsuite:", err)
 		return ExitUsage
 	}
+	if err := checkEngineFlag(g.EngineKind); err != nil {
+		fmt.Fprintln(stderr, "vulnsuite:", err)
+		return ExitUsage
+	}
 	if showVersion {
+		if extra := root.Args(); len(extra) > 0 {
+			fmt.Fprintf(stderr, "vulnsuite: -version takes no arguments, got %q\n", extra)
+			return ExitUsage
+		}
+		if g.JSON {
+			// As `vulnsuite -json version`.
+			if err := cmdVersion().Run(ctx, g, root, nil); err != nil {
+				fmt.Fprintln(stderr, "vulnsuite:", err)
+				return ExitFail
+			}
+			return ExitOK
+		}
 		fmt.Fprintln(stdout, versionString())
 		return ExitOK
 	}
@@ -227,6 +261,10 @@ func mainWithEngine(ctx context.Context, eng engine.Engine, args []string, stdou
 		fmt.Fprintf(stderr, "vulnsuite %s: %v\n", cmd.Name, err)
 		return ExitUsage
 	}
+	if err := checkEngineFlag(g.EngineKind); err != nil {
+		fmt.Fprintf(stderr, "vulnsuite %s: %v\n", cmd.Name, err)
+		return ExitUsage
+	}
 	if cmd.NoArgs && len(argv) > 0 {
 		fmt.Fprintf(stderr, "vulnsuite %s: unexpected argument(s) %q; it takes flags only\n", cmd.Name, argv)
 		fmt.Fprintf(stderr, "usage: vulnsuite %s %s\n", cmd.Name, cmd.Usage)
@@ -246,6 +284,17 @@ func mainWithEngine(ctx context.Context, eng engine.Engine, args []string, stdou
 		return ExitFail
 	}
 	return ExitOK
+}
+
+// checkEngineFlag refuses an unknown -engine value for every command. An
+// unset flag ("") falls back to $VULNSUITE_ENGINE, which is only checked when
+// a command connects to an engine (Global.Engine).
+func checkEngineFlag(kind string) error {
+	if kind == "" {
+		return nil
+	}
+	_, err := engines.Resolve(kind)
+	return err
 }
 
 // parseInterleaved parses a command's flags wherever they appear among its

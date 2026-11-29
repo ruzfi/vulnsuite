@@ -106,3 +106,33 @@ func TestNetworkWithOtherDriverIsRefused(t *testing.T) {
 		t.Fatalf("want a driver mismatch error, got %v", err)
 	}
 }
+
+// #153: PruneNetwork removes only a network vulnsuite created (managed
+// label); -network may name any network on the daemon.
+func TestPruneNetworkRefusesUnmanaged(t *testing.T) {
+	fe, r := lifecycleRunner()
+	ctx := context.Background()
+	fe.Networks["user-net"] = engine.NetworkSpec{Name: "user-net"}
+	removed, err := r.PruneNetwork(ctx, "user-net")
+	if removed || err == nil || !strings.Contains(err.Error(), "not created by vulnsuite") {
+		t.Fatalf("PruneNetwork(user-net) = %v, want a refusal", err)
+	}
+	if _, ok := fe.Networks["user-net"]; !ok {
+		t.Fatal("an unmanaged network was removed")
+	}
+	// One a run created goes; a missing one is no error.
+	mustRun(t, r, sidecarContract("foo"), "vulnerable", DefaultExposure())
+	if _, err := r.StopAll(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := r.PruneNetwork(ctx, DefaultNetwork); err != nil || !removed {
+		t.Fatalf("PruneNetwork(%s) = %v, %v; want true, nil", DefaultNetwork, removed, err)
+	}
+	if _, ok := fe.Networks[DefaultNetwork]; ok {
+		t.Fatal("the managed network was not removed")
+	}
+	// #159: a missing network is no error, and is not reported removed.
+	if removed, err := r.PruneNetwork(ctx, DefaultNetwork); err != nil || removed {
+		t.Fatalf("PruneNetwork of a missing network = %v, %v; want false, nil", removed, err)
+	}
+}

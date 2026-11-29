@@ -30,6 +30,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -92,7 +93,8 @@ const ImageRepoPrefix = "vulnsuite"
 var durationRe = regexp.MustCompile(`^(\d+)([smh])$`)
 
 // ParseDuration parses the contract's short duration form ("60s", "5m", "1h").
-// An empty string returns def.
+// An empty string returns def. A value too large for a time.Duration (about
+// 290 years) is an error, not a silently wrapped or truncated duration.
 func ParseDuration(text string, def time.Duration) (time.Duration, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -102,16 +104,22 @@ func ParseDuration(text string, def time.Duration) (time.Duration, error) {
 	if m == nil {
 		return 0, fmt.Errorf("bad duration %q (want e.g. 60s, 5m)", text)
 	}
-	var n int
-	fmt.Sscanf(m[1], "%d", &n)
+	unit := time.Second
 	switch m[2] {
 	case "m":
-		return time.Duration(n) * time.Minute, nil
+		unit = time.Minute
 	case "h":
-		return time.Duration(n) * time.Hour, nil
+		unit = time.Hour
 	}
-	return time.Duration(n) * time.Second, nil
+	n, err := strconv.ParseInt(m[1], 10, 64)
+	if err != nil || n > int64(math.MaxInt64/unit) {
+		return 0, fmt.Errorf("duration %q is out of range", text)
+	}
+	return time.Duration(n) * unit, nil
 }
+
+// MaxHealthcheckTimeout bounds service.healthcheck.timeout.
+const MaxHealthcheckTimeout = 24 * time.Hour
 
 // Port is a port the target listens on inside the container.
 type Port struct {
@@ -162,7 +170,9 @@ func (h HTTPProbe) Strong() bool {
 	return h.BodyMatches != "" || h.BodyAbsent != "" || len(h.HeaderMatches) > 0 || len(h.HeaderAbsent) > 0
 }
 
-// ExecProbe runs a command inside the target container.
+// ExecProbe runs a command inside the target container. StdoutMatches is
+// matched against the command's stdout and stderr together: the engines
+// return the exec's two streams combined.
 type ExecProbe struct {
 	Run           string  `yaml:"run" json:"run"`
 	ExpectExit    *int    `yaml:"expect_exit,omitempty" json:"expect_exit,omitempty"`
@@ -186,7 +196,7 @@ type NetStep struct {
 	Send         string `yaml:"send,omitempty" json:"send,omitempty"`
 	Expect       string `yaml:"expect,omitempty" json:"expect,omitempty"`               // regex the response must match
 	ExpectAbsent string `yaml:"expect_absent,omitempty" json:"expect_absent,omitempty"` // regex the response must NOT match
-	Read         int    `yaml:"read,omitempty" json:"read,omitempty"`                   // bytes to read after this step (default 4096; 0 = skip read)
+	Read         int    `yaml:"read,omitempty" json:"read,omitempty"`                   // bytes to read after this step, 1..MaxNetRead (default 4096; unset = the default)
 	NoRead       bool   `yaml:"no_read,omitempty" json:"no_read,omitempty"`             // send without reading a response
 }
 
@@ -485,9 +495,26 @@ func (b Base) Pinned() bool {
 }
 
 // RefPinned reports whether an image reference is pinned to a digest, either
-// by a separate digest field or inline (image@sha256:...).
+// by a separate digest field or inline (image@sha256:...). Either must be a
+// full sha256 digest (sha256: and 64 lower-case hex digits): `httpd@sha256:`
+// or `@sha256:zzz` pins nothing.
 func RefPinned(image, digest string) bool {
-	return digest != "" || strings.Contains(image, "@sha256:")
+	return digestRe.MatchString(digest) || digestRe.MatchString(InlineDigest(image))
+}
+
+// InlineDigest returns the digest written inline in an image reference
+// (what follows "@" in image@sha256:...), or "" when there is none.
+func InlineDigest(image string) string {
+	_, d, _ := strings.Cut(image, "@")
+	return d
+}
+
+// DigestConflict reports whether an image reference carries an inline digest
+// that differs from its digest field. The digest field wins (pinRef replaces
+// the inline one), so the inline digest written next to it is never used.
+func DigestConflict(image, digest string) bool {
+	inline := InlineDigest(image)
+	return digest != "" && inline != "" && inline != digest
 }
 
 // ImageRef is the fully pinned image reference of an image base.
@@ -891,13 +918,18 @@ type Requires struct {
 // DefaultRequiresProbeTimeout bounds a requires.probe without a timeout.
 const DefaultRequiresProbeTimeout = 30 * time.Second
 
+// MaxRequiresProbeTimeout bounds requires.probe.timeout, as
+// MaxHealthcheckTimeout bounds the healthcheck's.
+const MaxRequiresProbeTimeout = 24 * time.Hour
+
 // RequiresProbe is requires.probe.
 type RequiresProbe struct {
 	// Run is a /bin/sh -c command; exit 0 means the host can run the target.
 	Run string `yaml:"run" json:"run"`
 	// Reason is the skip reason shown when Run exits non-zero.
 	Reason string `yaml:"reason" json:"reason"`
-	// Timeout bounds Run (<n>s|m|h, default 30s); running out fails the target.
+	// Timeout bounds Run (<n>s|m|h, greater than 0 and at most 24h, default
+	// 30s); running out fails the target.
 	Timeout string `yaml:"timeout,omitempty" json:"timeout,omitempty"`
 }
 

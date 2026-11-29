@@ -50,13 +50,14 @@ func (r Ref) String() string { return r.Scanner + ":" + r.ID }
 // Known reports whether the ref names a recognized scanner.
 func (r Ref) Known() bool { return Known[r.Scanner] }
 
-// ParseRef splits "scanner:id". A bare id is assumed to be nuclei's.
+// ParseRef splits "scanner:id". A bare id is assumed to be nuclei's. Space
+// around the scanner and around the id is ignored ("nuclei: CVE-2021-41773").
 func ParseRef(s string) Ref {
 	scanner, id, ok := strings.Cut(strings.TrimSpace(s), ":")
 	if !ok {
 		return Ref{Scanner: Nuclei, ID: scanner}
 	}
-	return Ref{Scanner: strings.ToLower(scanner), ID: id}
+	return Ref{Scanner: strings.ToLower(strings.TrimSpace(scanner)), ID: strings.TrimSpace(id)}
 }
 
 // Refs parses a contract's detected_by list.
@@ -249,7 +250,7 @@ type Report struct {
 
 // Match resolves a contract's scanner links against idx (nil = no checkout).
 func Match(c *contract.Contract, idx *Index) Report {
-	rep := Report{Detection: c.Metadata.Detection, Indexed: idx != nil}
+	rep := Report{Detection: c.Metadata.Detection, Indexed: idx != nil, Declared: []Link{}} // [] in JSON, never null
 	// Keyed by (scanner, id): an nmap script that happens to share a nuclei
 	// template's id must not hide that template's suggestion.
 	declared := map[Ref]bool{}

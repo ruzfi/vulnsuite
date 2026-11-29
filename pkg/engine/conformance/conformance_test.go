@@ -481,6 +481,20 @@ var cases = []conformanceCase{
 			t.Fatalf("an unset entrypoint was sent as %q", ep)
 		}
 	}},
+	{"container_create_hardening", func(t *testing.T, h *harness) {
+		// The runner hardens targets and sidecars (#146) through these
+		// fields; every engine must pass them to the daemon unchanged, and
+		// leave them unset when the spec does.
+		create(t, h, engine.ContainerSpec{Name: "vs-hard", SecurityOpt: []string{"no-new-privileges:true"}, CapAdd: []string{"NET_RAW"}, CapDrop: []string{"MKNOD"}})
+		so, add, drop := h.hardening(t, "vs-hard")
+		if !reflect.DeepEqual(so, []string{"no-new-privileges:true"}) || !reflect.DeepEqual(add, []string{"NET_RAW"}) || !reflect.DeepEqual(drop, []string{"MKNOD"}) {
+			t.Fatalf("created with security_opt %q cap_add %q cap_drop %q", so, add, drop)
+		}
+		create(t, h, engine.ContainerSpec{Name: "vs-soft"})
+		if so, add, drop := h.hardening(t, "vs-soft"); len(so)+len(add)+len(drop) != 0 {
+			t.Fatalf("unset hardening sent as security_opt %q cap_add %q cap_drop %q", so, add, drop)
+		}
+	}},
 	{"container_create_errors", func(t *testing.T, h *harness) {
 		if _, err := h.eng.ContainerCreate(bg(t), engine.ContainerSpec{Name: "vs-x", Image: imgB}); err == nil {
 			t.Error("creating from a missing image must fail")
@@ -880,6 +894,40 @@ var cases = []conformanceCase{
 			if got, err := h.eng.NetworkExists(bg(t), name); err != nil || got != want {
 				t.Errorf("NetworkExists(%s) = %v, %v; want %v, nil", name, got, err, want)
 			}
+		}
+	}},
+	{"network_inspect_missing", func(t *testing.T, h *harness) {
+		// #159: a missing network is exists=false with no error, so callers
+		// (PruneNetwork) can tell "nothing there" from a failure.
+		n, exists, err := h.eng.NetworkInspect(bg(t), "vs-missing")
+		if err != nil || exists || n.ID != "" {
+			t.Fatalf("NetworkInspect(vs-missing) = %+v, %v, %v; want zero, false, nil", n, exists, err)
+		}
+	}},
+	{"network_inspect_daemon_error_is_error", func(t *testing.T, h *harness) {
+		h.fail(t, "GET", `^/networks/vs-net$`, 500, "network store unavailable")
+		if _, exists, err := h.eng.NetworkInspect(bg(t), "vs-net"); exists || !contains(err, "network store unavailable") {
+			t.Fatalf("NetworkInspect error = %v (exists %v), want the daemon's message", err, exists)
+		}
+	}},
+	{"network_inspect_keeps_managed_label", func(t *testing.T, h *harness) {
+		// #159: the managed label NetworkEnsure sets survives a round trip
+		// through NetworkInspect, with the caller's own labels beside it:
+		// PruneNetwork removes only a network that carries it.
+		spec := engine.NetworkSpec{Name: "vs-new", Internal: true, Labels: map[string]string{"dev.vulnsuite.test": "x"}}
+		created, err := h.eng.NetworkEnsure(bg(t), spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, exists, err := h.eng.NetworkInspect(bg(t), "vs-new")
+		if err != nil || !exists || n.ID != created.ID {
+			t.Fatalf("NetworkInspect(vs-new) = %+v, %v, %v; want id %q", n, exists, err, created.ID)
+		}
+		if n.Labels[engine.LabelManaged] != "true" || n.Labels["dev.vulnsuite.test"] != "x" {
+			t.Fatalf("NetworkInspect labels = %v; want %s=true and dev.vulnsuite.test=x", n.Labels, engine.LabelManaged)
+		}
+		if !n.Internal {
+			t.Fatalf("NetworkInspect reported %+v for an internal network", n)
 		}
 	}},
 	{"network_exists_daemon_error_is_error", func(t *testing.T, h *harness) {

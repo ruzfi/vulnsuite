@@ -439,12 +439,8 @@ func (b *Builder) buildSource(ctx context.Context, c *contract.Contract, st *con
 		return err
 	}
 	repo := filepath.Join(tmp, "src")
-	// "--" stops the repo value being read as an option.
-	if out, err := b.git(ctx, "", 10*time.Minute, "clone", "--filter=blob:none", "--no-checkout", "--", c.Base.Repo, repo); err != nil {
-		return fmt.Errorf("clone %s: %s", c.Base.Repo, tail(out))
-	}
-	if out, err := b.git(ctx, repo, 2*time.Minute, "checkout", "--quiet", c.Base.Commit); err != nil {
-		return fmt.Errorf("checkout %s: %s", c.Base.Commit, tail(out))
+	if err := b.checkoutSource(ctx, c.Base.Repo, c.Base.Commit, repo); err != nil {
+		return err
 	}
 	if st.Patch != "" {
 		patch, err := c.TemplatePath(st.Patch)
@@ -533,6 +529,27 @@ func bakeEnv(mc *buildContext, dockerfile string, env map[string]string) error {
 	return nil
 }
 
+// lfOnly makes git write files with LF line endings whatever the host's
+// configuration: the tree is built into a Linux image, and a Windows git with
+// core.autocrlf=true would otherwise check scripts out with CRLF (and the LF
+// patch would then no longer match them).
+var lfOnly = []string{"-c", "core.autocrlf=false", "-c", "core.eol=lf"}
+
+// checkoutSource clones repo into dst and checks out commit, with LF line
+// endings on every host.
+func (b *Builder) checkoutSource(ctx context.Context, repo, commit, dst string) error {
+	// "--" stops the repo value being read as an option.
+	clone := append(append([]string{}, lfOnly...), "clone", "--filter=blob:none", "--no-checkout", "--", repo, dst)
+	if out, err := b.git(ctx, "", 10*time.Minute, clone...); err != nil {
+		return fmt.Errorf("clone %s: %s", repo, tail(out))
+	}
+	checkout := append(append([]string{}, lfOnly...), "checkout", "--quiet", commit)
+	if out, err := b.git(ctx, dst, 2*time.Minute, checkout...); err != nil {
+		return fmt.Errorf("checkout %s: %s", commit, tail(out))
+	}
+	return nil
+}
+
 func (b *Builder) applyPatch(ctx context.Context, dir, patch string) error {
 	// A patch is untrusted template content applied on the host. Refuse any
 	// hunk that targets an absolute path or escapes the source tree with "..".
@@ -545,26 +562,43 @@ func (b *Builder) applyPatch(ctx context.Context, dir, patch string) error {
 	// repository) from being read as part of an enclosing one, such as a
 	// TMPDIR inside a checkout. Without --unsafe-paths, git apply refuses
 	// absolute paths, ".." and writes beyond a symlink.
-	// core.autocrlf=false: the context is built into a Linux image, so a
-	// Windows host's git must not write the patched lines with CRLF.
+	// lfOnly: the context is built into a Linux image, so a Windows host's
+	// git must not write the patched lines with CRLF.
 	ceiling := "GIT_CEILING_DIRECTORIES=" + filepath.Dir(dir)
-	out, err := b.gitEnv(ctx, dir, 2*time.Minute, []string{ceiling}, "-c", "core.autocrlf=false", "apply", "--", patch)
+	out, err := b.gitEnv(ctx, dir, 2*time.Minute, []string{ceiling}, append(append([]string{}, lfOnly...), "apply", "--", patch)...)
 	if err == nil {
 		return nil
 	}
 	gitErr := fmt.Errorf("apply %s: %s", filepath.Base(patch), tail(out))
 	// Fallback for patches git apply will not take (it allows no fuzz): GNU
-	// patch only, because the safety flags below are GNU options. Any other
-	// patch (BSD patch on macOS) fails closed with git's error.
+	// patch only. GNU patch (2.7 and later) refuses on its own to write to an
+	// absolute path, through "..", or through a symbolic link, on top of the
+	// patchStaysInTree scan above. Any other patch (BSD patch on macOS) does
+	// not promise that, so it is not used: the build fails closed with git's
+	// error.
 	if !isGNUPatch(ctx) {
 		return gitErr
 	}
-	cmd := exec.CommandContext(ctx, "patch", "-p1", "--no-absolute-filenames", "--forward", "--batch", "-d", dir, "-i", patch)
+	cmd := exec.CommandContext(ctx, "patch", patchFallbackArgs(dir, patch)...)
 	pout, perr := cmd.CombinedOutput()
 	if perr != nil {
 		return fmt.Errorf("%w; patch fallback: %s", gitErr, tail(string(pout)))
 	}
 	return nil
+}
+
+// patchFallbackArgs is the GNU patch command line that applies patch inside
+// dir. The paths are passed as option values, made absolute so neither can
+// read as an option, and "--" ends the options so nothing after them is
+// parsed as one.
+func patchFallbackArgs(dir, patch string) []string {
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	if abs, err := filepath.Abs(patch); err == nil {
+		patch = abs
+	}
+	return []string{"-p1", "--forward", "--batch", "--directory=" + dir, "--input=" + patch, "--"}
 }
 
 // isGNUPatch reports whether the patch on PATH is GNU patch.
@@ -580,30 +614,146 @@ func isGNUPatch(ctx context.Context) bool {
 
 // patchStaysInTree rejects a unified diff whose target paths are absolute or
 // contain a ".." segment, so applying it cannot write outside the source tree.
+// It reads every header that names a path: --- and +++, a context diff's ***,
+// Index:, diff --git, and git's rename from/to and copy from/to, decoding git's C-quoted form
+// ("a/\056\056/x"). git apply refuses such paths itself; this is defence in
+// depth, and covers the GNU patch fallback too.
 func patchStaysInTree(patch string) error {
 	data, err := os.ReadFile(patch)
 	if err != nil {
 		return err
 	}
 	for _, line := range strings.Split(string(data), "\n") {
-		if !strings.HasPrefix(line, "--- ") && !strings.HasPrefix(line, "+++ ") {
-			continue
-		}
-		p := strings.TrimSpace(line[4:])
-		if i := strings.IndexAny(p, "\t "); i >= 0 { // strip trailing timestamp
-			p = p[:i]
-		}
-		p = strings.TrimPrefix(strings.TrimPrefix(p, "a/"), "b/")
-		if p == "" || p == "/dev/null" {
-			continue
-		}
-		if strings.HasPrefix(p, "/") {
-			return fmt.Errorf("patch targets an absolute path %q", p)
-		}
-		for _, seg := range strings.Split(filepath.ToSlash(p), "/") {
-			if seg == ".." {
-				return fmt.Errorf("patch escapes the source tree via %q", p)
+		line = strings.TrimSuffix(line, "\r")
+		for _, p := range patchHeaderPaths(line) {
+			if err := checkPatchPath(p); err != nil {
+				return err
 			}
+		}
+	}
+	return nil
+}
+
+// patchHeaderPaths returns the paths a diff header line names, or nil for
+// any other line. An unquoted path is returned both up to the first tab (a
+// diff timestamp's separator) and up to the first space, so a path is checked
+// whichever way a patch tool splits it.
+func patchHeaderPaths(line string) []string {
+	var rest string
+	switch {
+	case strings.HasPrefix(line, "--- "), strings.HasPrefix(line, "+++ "),
+		strings.HasPrefix(line, "*** "): // a context diff's old-file header (#158)
+		rest = line[4:]
+	case strings.HasPrefix(line, "Index: "): // GNU patch falls back to it (#158)
+		rest = line[len("Index: "):]
+	case strings.HasPrefix(line, "diff --git "):
+		rest = line[len("diff --git "):]
+		var out []string
+		for rest = strings.TrimLeft(rest, " "); rest != ""; rest = strings.TrimLeft(rest, " ") {
+			if rest[0] == '"' {
+				p, after, ok := unquoteCPath(rest)
+				if !ok {
+					return append(out, rest)
+				}
+				out = append(out, p)
+				rest = after
+				continue
+			}
+			tok, after, _ := strings.Cut(rest, " ")
+			out = append(out, tok)
+			rest = after
+		}
+		return out
+	default:
+		for _, h := range []string{"rename from ", "rename to ", "copy from ", "copy to "} {
+			if strings.HasPrefix(line, h) {
+				rest = line[len(h):]
+				break
+			}
+		}
+		if rest == "" {
+			return nil
+		}
+	}
+	rest = strings.TrimLeft(rest, " ")
+	if strings.HasPrefix(rest, "\"") {
+		if p, _, ok := unquoteCPath(rest); ok {
+			return []string{p}
+		}
+		return []string{rest} // unterminated: check it as written
+	}
+	tab, _, _ := strings.Cut(rest, "\t")
+	sp, _, _ := strings.Cut(rest, " ")
+	return []string{strings.TrimRight(tab, " "), sp}
+}
+
+// unquoteCPath decodes the C-quoted path git writes for names with special
+// characters (a leading '"', backslash escapes and \NNN octal bytes) and
+// returns it with the text after the closing quote.
+func unquoteCPath(s string) (path, rest string, ok bool) {
+	var b strings.Builder
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '"':
+			return b.String(), s[i+1:], true
+		case c != '\\':
+			b.WriteByte(c)
+		case i+1 >= len(s):
+			return "", "", false
+		default:
+			i++
+			switch e := s[i]; e {
+			case 'a':
+				b.WriteByte('\a')
+			case 'b':
+				b.WriteByte('\b')
+			case 't':
+				b.WriteByte('\t')
+			case 'n':
+				b.WriteByte('\n')
+			case 'v':
+				b.WriteByte('\v')
+			case 'f':
+				b.WriteByte('\f')
+			case 'r':
+				b.WriteByte('\r')
+			case '0', '1', '2', '3':
+				if i+2 >= len(s) {
+					return "", "", false
+				}
+				v := 0
+				for _, d := range s[i : i+3] {
+					if d < '0' || d > '7' {
+						return "", "", false
+					}
+					v = v*8 + int(d-'0')
+				}
+				b.WriteByte(byte(v))
+				i += 2
+			default:
+				b.WriteByte(e) // \" and \\, and anything git does not write
+			}
+		}
+	}
+	return "", "", false
+}
+
+// checkPatchPath rejects an absolute path or one with a ".." segment. The
+// a/ or b/ prefix git writes is a segment like any other, so it needs no
+// stripping; backslashes count as separators, as GNU patch on Windows reads
+// them.
+func checkPatchPath(p string) error {
+	if p == "" || p == "/dev/null" {
+		return nil
+	}
+	norm := strings.ReplaceAll(p, "\\", "/")
+	if strings.HasPrefix(norm, "/") || (len(norm) > 1 && norm[1] == ':') {
+		return fmt.Errorf("patch targets an absolute path %q", p)
+	}
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			return fmt.Errorf("patch escapes the source tree via %q", p)
 		}
 	}
 	return nil

@@ -41,7 +41,7 @@ const (
 const DefaultNetwork = "vulnsuite-net"
 
 // LabelManaged marks containers vulnsuite started.
-const LabelManaged = "dev.vulnsuite.managed"
+const LabelManaged = engine.LabelManaged
 
 // Labels stamped on the containers vulnsuite runs, next to builder.LabelID and
 // builder.LabelState (both set on targets and sidecars). The fleet commands
@@ -376,7 +376,8 @@ type Runner struct {
 	Builder *builder.Builder
 	// Reach decides whether a container address is routable from this host
 	// (default probes.Reachability; tests override it).
-	Reach func(host string, port int, timeout time.Duration) probes.Reach
+	// proxied is set in host mode, where host:port is a port proxy.
+	Reach func(host string, port int, timeout time.Duration, proxied bool) probes.Reach
 	// ExitPoll is how often awaitReady checks whether the container has
 	// exited (default 1s; tests shorten it).
 	ExitPoll time.Duration
@@ -469,7 +470,7 @@ func (r *Runner) Run(ctx context.Context, c *contract.Contract, state string, ex
 		// server images need caps from the default set just to boot. The real
 		// isolation for a knowingly-vulnerable target is the no-egress internal
 		// network and a dedicated host. A contract can tighten per target.
-		SecurityOpt: []string{"no-new-privileges:true"},
+		SecurityOpt: []string{noNewPrivileges},
 		CapAdd:      c.Service.CapAdd,
 		CapDrop:     c.Service.CapDrop,
 		// Run the platform the image was resolved for (emulation), not the
@@ -850,6 +851,9 @@ func (r *Runner) clearSidecarNetwork(ctx context.Context, scNet string) error {
 	return nil
 }
 
+// noNewPrivileges is the security option every target and sidecar runs with.
+const noNewPrivileges = "no-new-privileges:true"
+
 // startSidecars starts the state's sidecars on the private network scNet,
 // each resolvable there under its template name. They run on the target's
 // platform: a stack that needs emulation is emulated as a whole. It returns
@@ -879,6 +883,9 @@ func (r *Runner) startSidecars(ctx context.Context, c *contract.Contract, st *co
 			},
 			Network:  &engine.NetworkAttachment{Name: scNet, Aliases: []string{sc.Name}},
 			Platform: platform,
+			// #146: the same baseline as the target. A sidecar can be built
+			// from the template's own context, so it is no more trusted.
+			SecurityOpt: []string{noNewPrivileges},
 		}
 		id, err := r.Engine.ContainerCreate(ctx, spec)
 		if err != nil {
@@ -959,27 +966,38 @@ func remoteProbeHint(h *Handle) string {
 		h.ScannerTarget(), bind)
 }
 
-// allTransportFailures reports whether every probe failed to reach the target
-// (so this machine could not get to it), rather than any reaching it.
+// allTransportFailures reports whether every probe that ran failed to reach
+// the target (so this machine could not get to it), rather than any reaching
+// it. Skipped probes did not run and are left out.
 func allTransportFailures(rs []probes.Result) bool {
-	if len(rs) == 0 {
-		return false
-	}
+	ran := false
 	for _, r := range rs {
+		if r.Skipped {
+			continue
+		}
 		if !r.Transport {
 			return false
 		}
+		ran = true
 	}
-	return true
+	return ran
 }
 
 // probeAddress is where a probe run on this host can reach the target, or ""
-// when it cannot (internal mode on Docker Desktop/OrbStack, macvlan).
+// when it cannot (no container IP, or internal mode with a remote daemon).
+// Docker Desktop/OrbStack report container IPs this host cannot route to;
+// waitReady finds that out and clears h.IP.
 func (r *Runner) probeAddress(h *Handle, c *contract.Contract) (string, int) {
 	if h.Exposure.Mode == ModeHost {
 		return h.EndpointHost, h.EndpointPort
 	}
-	if h.IP != "" {
+	// #151: a remote daemon's container IP is on that machine's bridge, and
+	// local and remote bridges often share a subnet (172.18.0.0/16): dialling
+	// it here could reach a local container instead. Check from inside.
+	// #157: only internal mode: a macvlan IP is a LAN address, reachable from
+	// every machine except the daemon's own host, so with a remote daemon it is
+	// exactly the address to probe.
+	if h.IP != "" && !(h.DaemonRemote && h.Exposure.Mode == ModeInternal) {
 		return h.IP, c.Service.PrimaryPort().Container
 	}
 	return "", 0
@@ -997,6 +1015,9 @@ func (r *Runner) awaitReady(ctx context.Context, c *contract.Contract, h *Handle
 	if override > 0 {
 		timeout = override
 	}
+	// #146: a sequence restart waits again on the same handle; a previous
+	// wait's verdict (a crash on boot) must not outlive it.
+	h.Ready, h.ReadyDetail, h.ExitCode = false, "", nil
 	wctx, cancel := context.WithCancel(ctx)
 	exited := make(chan *engine.ContainerDetail, 1)
 	done := make(chan struct{})
@@ -1061,20 +1082,36 @@ func (r *Runner) watchExit(ctx context.Context, container string, exited chan<- 
 	}
 }
 
+// Reachability check budgets in waitReady.
+const (
+	reachTimeout = 2 * time.Second
+	reachRetry   = time.Second
+	// reachMinTimeout is the shortest dial a reachability check gets near the
+	// deadline: a zero dial timeout would mean none at all.
+	reachMinTimeout = 100 * time.Millisecond
+)
+
+// waitReady waits for the healthcheck to pass within timeout. #157: one
+// deadline, taken at entry, bounds every step: the reachability checks, the
+// fallback to the in-container check and the wait itself.
 func (r *Runner) waitReady(ctx context.Context, c *contract.Contract, h *Handle, timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
 	hc := c.Service.Healthcheck
 	host, port := r.probeAddress(h, c)
 	if host == "" {
 		// Cannot reach it from here: run the healthcheck inside the target.
-		h.Ready = r.waitReadyInside(ctx, c, h, time.Now().Add(timeout))
+		h.Ready = r.waitReadyInside(ctx, c, h, deadline)
 		return
 	}
 	if probeFromHereFutile(h) {
 		// A remote daemon's loopback-published port never comes up here; don't
 		// burn the whole healthcheck timeout against it. verify explains.
-		h.Ready = r.waitReadyInside(ctx, c, h, time.Now().Add(timeout))
+		h.Ready = r.waitReadyInside(ctx, c, h, deadline)
 		return
 	}
+	// #157: only host mode dials a port proxy; elsewhere a connection reaches
+	// the target itself (the rule runTCP uses).
+	proxied := h.Exposure.Mode == ModeHost
 	{
 		// Docker Desktop reports container IPs the host cannot route to, and a
 		// remote daemon publishes host ports on its own machine. A connection
@@ -1085,18 +1122,20 @@ func (r *Runner) waitReady(ctx context.Context, c *contract.Contract, h *Handle,
 		if reach == nil {
 			reach = probes.Reachability
 		}
-		if reach(host, port, 2*time.Second) == probes.Unreachable {
-			sleepCtx(ctx, time.Second)
-			if reach(host, port, 2*time.Second) == probes.Unreachable {
+		budget := func(d time.Duration) time.Duration {
+			return min(d, max(time.Until(deadline), reachMinTimeout))
+		}
+		if reach(host, port, budget(reachTimeout), proxied) == probes.Unreachable {
+			sleepCtx(ctx, min(reachRetry, max(time.Until(deadline), 0)))
+			if reach(host, port, budget(reachTimeout), proxied) == probes.Unreachable {
 				if h.Exposure.Mode != ModeHost {
 					h.IP = "" // verify will explain instead of failing
 				}
-				h.Ready = r.waitReadyInside(ctx, c, h, time.Now().Add(timeout))
+				h.Ready = r.waitReadyInside(ctx, c, h, deadline)
 				return
 			}
 		}
 	}
-	deadline := time.Now().Add(timeout)
 	switch {
 	case hc.HTTP != nil && h.Scheme != "":
 		path := hc.HTTP.Path
@@ -1116,9 +1155,9 @@ func (r *Runner) waitReady(ctx context.Context, c *contract.Contract, h *Handle,
 				hcPort = port
 			}
 		}
-		h.Ready = probes.WaitForPort(ctx, host, hcPort, time.Until(deadline))
+		h.Ready = probes.WaitForPort(ctx, host, hcPort, time.Until(deadline), proxied)
 	default:
-		h.Ready = probes.WaitForPort(ctx, host, port, time.Until(deadline))
+		h.Ready = probes.WaitForPort(ctx, host, port, time.Until(deadline), proxied)
 	}
 }
 
@@ -1162,23 +1201,62 @@ func (r *Runner) waitReadyInside(ctx context.Context, c *contract.Contract, h *H
 		if (left <= 0 && !first) || ctx.Err() != nil {
 			return false
 		}
-		code, _, err := r.Engine.ContainerExec(ctx, h.Container, cmd, min(10*time.Second, max(left, 5*time.Second)))
+		// #151: never run past the deadline by more than a short floor (the
+		// first attempt runs however short the timeout).
+		code, _, err := r.Engine.ContainerExec(ctx, h.Container, cmd, insideExecBudget(left))
 		switch {
 		case ctx.Err() != nil:
 			return false
 		case err == nil && code == insideReady:
 			return true
-		case err == nil && code == insideNotReady:
-			// not up yet
-		case err != nil && !running():
-			// Not started yet, or exited (the exit watcher then cancels ctx).
-		default:
-			// No shell (exec error, 126/127) or nothing to read: the check
-			// cannot run in this image.
+		case execMissingShell(code, err), err == nil && code == insideCannot:
+			// No shell, or nothing to read: the check cannot run in this
+			// image, so fall back to "ready once it runs".
 			return running()
+		case err == nil:
+			// insideNotReady, or the check was killed: not up yet.
+		case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
+			// #146: the exec timed out (a hung service). That is not ready,
+			// never "the check cannot run here".
+		default:
+			// Not started yet, exited (the exit watcher then cancels ctx), or
+			// a transient daemon error: try again until the deadline.
 		}
 		sleepCtx(ctx, insidePoll)
 	}
+}
+
+// insideCurlMaxTime is curl's --max-time in httpScript, and insideExecTimeout
+// the exec's own timeout around it: longer, so a slow service ends in curl's
+// "000" (not ready) instead of an exec timeout. Near the healthcheck deadline
+// the exec timeout is clamped to the time left (insideExecBudget); an exec
+// timeout is not ready too.
+const (
+	insideCurlMaxTime = 5 * time.Second
+	insideExecTimeout = insideCurlMaxTime + 5*time.Second
+)
+
+// insideMinExecTimeout is the shortest exec timeout an inside check gets, so
+// one at the deadline still has time to start a shell.
+const insideMinExecTimeout = time.Second
+
+// insideExecBudget is the exec timeout for an inside check with left of the
+// healthcheck timeout remaining: insideExecTimeout, clamped to left (at least
+// insideMinExecTimeout).
+func insideExecBudget(left time.Duration) time.Duration {
+	return min(insideExecTimeout, max(left, insideMinExecTimeout))
+}
+
+// execMissingShell reports whether an exec failed because the image has no
+// shell (or no sh on PATH): exit 126/127 from the runtime, or the runtime's
+// "executable file not found" error.
+func execMissingShell(code int, err error) bool {
+	if err == nil {
+		return code == 126 || code == 127
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "executable file not found") ||
+		(strings.Contains(msg, "exec") && strings.Contains(msg, "no such file or directory"))
 }
 
 // listenScript exits 0 when a TCP socket listens on port in the namespace it
@@ -1204,8 +1282,8 @@ func httpScript(scheme string, port int, path string, want int) string {
 	if want != 0 {
 		ok = fmt.Sprintf(`[ "$s" = %d ]`, want)
 	}
-	return fmt.Sprintf(`if command -v curl >/dev/null 2>&1; then s=$(curl -sk -o /dev/null -w '%%{http_code}' --max-time 5 %s); `+
-		`%s && exit 0; exit 1; fi; %s`, shellQuote(url), ok, listenScript(port))
+	return fmt.Sprintf(`if command -v curl >/dev/null 2>&1; then s=$(curl -sk -o /dev/null -w '%%{http_code}' --max-time %d %s); `+
+		`%s && exit 0; exit 1; fi; %s`, int(insideCurlMaxTime/time.Second), shellQuote(url), ok, listenScript(port))
 }
 
 // shellQuote quotes s as one sh word.
@@ -1236,9 +1314,11 @@ func (r *Runner) verify(ctx context.Context, c *contract.Contract, st *contract.
 		sd += "\n" + h.VerifyDetail
 	}
 	h.VerifyDetail = sd
-	if h.VerifyOK != nil {
-		*h.VerifyOK = false
-	}
+	// #157: even when the probes were skipped (VerifyOK nil), a seed that
+	// failed or did not run fails verify, so the report does not read
+	// "verify: skipped".
+	failed := false
+	h.VerifyOK = &failed
 }
 
 func (r *Runner) runProbes(ctx context.Context, c *contract.Contract, st *contract.State, h *Handle) {
@@ -1257,11 +1337,24 @@ func (r *Runner) runProbes(ctx context.Context, c *contract.Contract, st *contra
 	}
 	tgt.Sequence = seq
 	ok := true
+	skipped := 0
 	results := make([]probes.Result, 0, len(st.Verify))
 	for _, p := range st.Verify {
-		res := probes.Run(ctx, p, tgt)
+		var res probes.Result
+		if port, unpub := unpublishedSequencePort(p.Sequence, tgt); unpub {
+			// Every attempt would end not reached for a reason that is this
+			// host's, not the target's.
+			res = probes.Result{Kind: p.Kind(), Skipped: true, Detail: fmt.Sprintf(
+				"sequence: container port %d is not published to the host, so its network steps cannot run from here", port)}
+		} else {
+			res = probes.Run(ctx, p, tgt)
+		}
 		results = append(results, res)
-		ok = ok && res.OK
+		if res.Skipped {
+			skipped++
+		} else {
+			ok = ok && res.OK
+		}
 		if p.Kind() == "sequence" {
 			// A sequence may have restarted the target, and the daemon may
 			// have given its published ports other host ports: later
@@ -1280,9 +1373,48 @@ func (r *Runner) runProbes(ctx context.Context, c *contract.Contract, st *contra
 		h.VerifyDetail = remoteProbeHint(h)
 		return
 	}
-	h.VerifyOK = &ok
 	h.Probes = results
 	h.VerifyDetail = probes.FormatResults(results)
+	if skipped > 0 {
+		// #151: a probe of a container port that is not published to the host
+		// cannot run from here; it neither passes nor fails. As in
+		// runExecProbesOnly, a failure among the others fails verify, and
+		// otherwise the result is partial: not verified (VerifyOK nil).
+		h.VerifyDetail += fmt.Sprintf("\nskip %d probe(s): %s", skipped, unpublishedHint)
+		if ok {
+			return
+		}
+	}
+	h.VerifyOK = &ok
+}
+
+// unpublishedHint explains a probe skipped for an unpublished port.
+const unpublishedHint = "in host mode only published container ports can be probed from this machine; " +
+	"mark the port publish: true in the contract, or run with -expose internal"
+
+// unpublishedSequencePort returns the port of the first http, tcp or net step
+// of s that tgt cannot dial because the port is not published to the host.
+func unpublishedSequencePort(s *contract.SequenceProbe, tgt probes.Target) (int, bool) {
+	if s == nil {
+		return 0, false
+	}
+	for _, st := range s.Steps {
+		port, network := 0, true
+		switch {
+		case st.HTTP != nil:
+			port = st.HTTP.Port
+		case st.TCP != nil:
+			port = st.TCP.Port
+		case st.Net != nil:
+			port = st.Net.Port
+		default:
+			network = false
+		}
+		if network && tgt.Unpublished(port) {
+			return port, true
+		}
+	}
+	return 0, false
 }
 
 // networkTarget is where network probes reach the target from this machine,
@@ -1499,12 +1631,30 @@ func (r *Runner) StopAll(ctx context.Context, templateID string) ([]string, erro
 	return names, errors.Join(errs...)
 }
 
-// PruneNetwork removes the internal network.
-func (r *Runner) PruneNetwork(ctx context.Context, network string) error {
+// PruneNetwork removes the internal network. removed reports whether a
+// network was actually removed: a network that does not exist is not an
+// error, but it is not reported as removed either (#159).
+func (r *Runner) PruneNetwork(ctx context.Context, network string) (removed bool, err error) {
 	if network == "" {
 		network = DefaultNetwork
 	}
-	return r.Engine.NetworkRemove(ctx, network)
+	n, exists, err := r.Engine.NetworkInspect(ctx, network)
+	if err != nil {
+		return false, err
+	}
+	if !exists {
+		return false, nil
+	}
+	// Only a network vulnsuite created is removed: -network may name any
+	// network on the daemon, and an empty one someone else made must not
+	// go with a `stop -prune-net`.
+	if n.Labels[LabelManaged] != "true" {
+		return false, fmt.Errorf("network %s was not created by vulnsuite (no %s label); not removing it (remove it yourself with \"docker network rm %s\" if it is yours)", network, LabelManaged, network)
+	}
+	if err := r.Engine.NetworkRemove(ctx, network); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func mergeEnv(a, b map[string]string) []string {

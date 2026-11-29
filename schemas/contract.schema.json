@@ -13,43 +13,86 @@
     "states"
   ],
   "additionalProperties": false,
-  "if": {
-    "required": [
-      "base"
-    ],
-    "properties": {
-      "base": {
+  "allOf": [
+    {
+      "if": {
         "required": [
-          "kind"
+          "base"
         ],
         "properties": {
-          "kind": {
-            "enum": [
-              "source",
-              "build"
-            ]
+          "base": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "source",
+                  "build"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "description": "A source or build base builds every state from its own source: a per-state image (and the digest pinning it) applies only to kind: image.",
+        "properties": {
+          "states": {
+            "additionalProperties": {
+              "propertyNames": {
+                "not": {
+                  "enum": [
+                    "image",
+                    "digest"
+                  ]
+                }
+              }
+            }
           }
         }
       }
-    }
-  },
-  "then": {
-    "description": "A source or build base builds every state from its own source: a per-state image (and the digest pinning it) applies only to kind: image.",
-    "properties": {
-      "states": {
-        "additionalProperties": {
-          "propertyNames": {
-            "not": {
-              "enum": [
-                "image",
-                "digest"
-              ]
+    },
+    {
+      "if": {
+        "required": [
+          "base"
+        ],
+        "properties": {
+          "base": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "image"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "description": "On an image base an overlay dest is a path in the image, so it must be absolute.",
+        "properties": {
+          "states": {
+            "additionalProperties": {
+              "properties": {
+                "overlay": {
+                  "items": {
+                    "properties": {
+                      "dest": {
+                        "pattern": "^/"
+                      }
+                    }
+                  }
+                }
+              }
             }
           }
         }
       }
     }
-  },
+  ],
   "properties": {
     "apiVersion": {
       "enum": [
@@ -67,6 +110,17 @@
         "summary"
       ],
       "additionalProperties": false,
+      "if": {
+        "required": [
+          "variant"
+        ]
+      },
+      "then": {
+        "description": "A variant discriminates a member within its group, so it needs one.",
+        "required": [
+          "group"
+        ]
+      },
       "properties": {
         "id": {
           "type": "string",
@@ -220,7 +274,8 @@
             },
             "image": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "pattern": "^[^@]*(@sha256:[0-9a-f]{64})?$"
             },
             "digest": {
               "type": "string",
@@ -348,11 +403,19 @@
           "type": "object",
           "additionalProperties": {
             "type": "string"
-          }
+          },
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"
+          },
+          "description": "Passed at run time. Names are plain variable names; values may contain newlines."
         },
         "healthcheck": {
           "type": "object",
           "additionalProperties": false,
+          "description": "when the target is ready: an http check or a tcp check, not both",
+          "not": {
+            "required": ["http", "tcp"]
+          },
           "properties": {
             "http": {
               "type": "object",
@@ -377,7 +440,8 @@
             },
             "timeout": {
               "type": "string",
-              "pattern": "^\\d+[smh]$"
+              "pattern": "^0*[1-9]\\d*[smh]$",
+              "description": "how long to wait for the target to become ready (default 60s): greater than 0 and at most 24h (vulnsuite enforces the upper bound)"
             }
           }
         },
@@ -393,11 +457,14 @@
             "properties": {
               "name": {
                 "type": "string",
-                "minLength": 1
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+                "description": "Part of the sidecar's container name and its network alias (and of a built sidecar's image tag)."
               },
               "image": {
                 "type": "string",
-                "minLength": 1
+                "minLength": 1,
+                "pattern": "^[^@]*(@sha256:[0-9a-f]{64})?$"
               },
               "digest": {
                 "type": "string",
@@ -439,6 +506,9 @@
                 "type": "object",
                 "additionalProperties": {
                   "type": "string"
+                },
+                "propertyNames": {
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"
                 }
               }
             },
@@ -470,7 +540,6 @@
               },
               "properties": {
                 "name": {
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
                   "maxLength": 100
                 }
               }
@@ -605,8 +674,8 @@
             },
             "timeout": {
               "type": "string",
-              "pattern": "^\\d+[smh]$",
-              "description": "bound on run (default 30s); running out fails the target rather than skipping it"
+              "pattern": "^0*[1-9]\\d*[smh]$",
+              "description": "bound on run (default 30s): greater than 0 and at most 24h (vulnsuite enforces the upper bound); running out fails the target rather than skipping it"
             }
           },
           "description": "Generic host check for what no dedicated field covers (kernel version, cgroup v2, a sysctl, a device). A non-zero exit skips the target with reason, never fails it; -ignore-requires does not run it."
@@ -618,9 +687,26 @@
     "state": {
       "type": "object",
       "additionalProperties": false,
+      "if": {
+        "required": [
+          "digest"
+        ]
+      },
+      "then": {
+        "description": "A digest pins the state's image override; without image it would be ignored and the state would run the base image.",
+        "required": [
+          "image"
+        ],
+        "properties": {
+          "image": {
+            "minLength": 1
+          }
+        }
+      },
       "properties": {
         "image": {
           "type": "string",
+          "pattern": "^[^@]*(@sha256:[0-9a-f]{64})?$",
           "description": "Per-state image override (reuse-if-matches): e.g. patched = a newer tag. Only for kind: image bases; a source or build base rejects it. Pin it with digest (`validate`: unpinned-state-image). Part of the content hash of an overlay build."
         },
         "digest": {
@@ -717,7 +803,8 @@
             "properties": {
               "image": {
                 "type": "string",
-                "minLength": 1
+                "minLength": 1,
+                "pattern": "^[^@]*(@sha256:[0-9a-f]{64})?$"
               },
               "digest": {
                 "type": "string",
@@ -906,7 +993,9 @@
               },
               "read": {
                 "type": "integer",
-                "description": "bytes to read after this step (default 4096)"
+                "minimum": 1,
+                "maximum": 65536,
+                "description": "bytes to read after this step, 1..65536 (default 4096)"
               },
               "no_read": {
                 "type": "boolean",

@@ -82,6 +82,8 @@ type Fake struct {
 	Containers     map[string]*Container
 	Networks       map[string]engine.NetworkSpec
 	Execs          []string
+	// ExecTimeouts holds the timeout of each recorded exec, parallel to Execs.
+	ExecTimeouts []time.Duration
 	// Calls logs, in order, every successful ContainerPause ("pause <c>"),
 	// ContainerExec ("exec <c>: <command>") and ContainerUnpause
 	// ("unpause <c>"), with <c> the container as the caller named it, so a
@@ -567,7 +569,7 @@ func (f *Fake) ContainerInspect(ctx context.Context, id string) (*engine.Contain
 	return d, nil
 }
 
-func (f *Fake) ContainerExec(ctx context.Context, id, command string, _ time.Duration) (int, string, error) {
+func (f *Fake) ContainerExec(ctx context.Context, id, command string, timeout time.Duration) (int, string, error) {
 	if err := ctx.Err(); err != nil {
 		return -1, "", err
 	}
@@ -584,6 +586,7 @@ func (f *Fake) ContainerExec(ctx context.Context, id, command string, _ time.Dur
 		return -1, "", fmt.Errorf("Container %s is paused, unpause the container before exec", id)
 	}
 	f.Execs = append(f.Execs, id+": "+command)
+	f.ExecTimeouts = append(f.ExecTimeouts, timeout)
 	f.Calls = append(f.Calls, "exec "+id+": "+command)
 	fn := f.ExecFn
 	f.mu.Unlock()
@@ -654,15 +657,41 @@ func (f *Fake) NetworkEnsure(ctx context.Context, spec engine.NetworkSpec) (engi
 	// Like the real engines, an existing network is returned as it is: its
 	// settings are not updated to spec.
 	if _, ok := f.Networks[spec.Name]; !ok {
+		// As the real engines, a network vulnsuite creates carries the
+		// managed label. Tests add f.Networks entries directly to stand
+		// for networks someone else made (no label).
+		labels := map[string]string{}
+		for k, v := range spec.Labels {
+			labels[k] = v
+		}
+		labels[engine.LabelManaged] = "true"
+		spec.Labels = labels
 		f.Networks[spec.Name] = spec
 	}
-	n := f.Networks[spec.Name]
+	return fakeNetwork(f.Networks[spec.Name]), nil
+}
+
+func fakeNetwork(n engine.NetworkSpec) engine.Network {
 	driver := n.Driver
 	if driver == "" {
 		driver = "bridge"
 	}
-	return engine.Network{ID: "net-" + spec.Name, Driver: driver, Internal: n.Internal, Options: n.Options,
-		Subnet: n.Subnet, Gateway: n.Gateway}, nil
+	return engine.Network{ID: "net-" + n.Name, Driver: driver, Internal: n.Internal, Options: n.Options,
+		Subnet: n.Subnet, Gateway: n.Gateway, Labels: n.Labels}
+}
+
+// NetworkInspect returns the network; exists is false when it is missing.
+func (f *Fake) NetworkInspect(ctx context.Context, name string) (engine.Network, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return engine.Network{}, false, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n, ok := f.Networks[name]
+	if !ok {
+		return engine.Network{}, false, nil
+	}
+	return fakeNetwork(n), true, nil
 }
 
 func (f *Fake) NetworkExists(ctx context.Context, name string) (bool, error) {
