@@ -101,6 +101,12 @@ func (g *Global) Engine(ctx context.Context) (engine.Engine, error) {
 	if g.engine != nil {
 		return g.engine, nil
 	}
+	// $VULNSUITE_ENGINE is checked here, when an engine is actually needed,
+	// so a bad value does not break -version, help or offline commands
+	// (#159). A bad -engine flag was already refused at parse time.
+	if _, err := engines.Resolve(g.EngineKind); err != nil {
+		return nil, usageError{err.Error()}
+	}
 	e, err := engines.New(g.EngineKind, g.DockerHost)
 	if err != nil {
 		return nil, err
@@ -188,11 +194,15 @@ func mainWithEngine(ctx context.Context, eng engine.Engine, args []string, stdou
 		fmt.Fprintln(stderr, "vulnsuite:", err)
 		return ExitUsage
 	}
-	if _, err := engines.Resolve(g.EngineKind); err != nil {
+	if err := checkEngineFlag(g.EngineKind); err != nil {
 		fmt.Fprintln(stderr, "vulnsuite:", err)
 		return ExitUsage
 	}
 	if showVersion {
+		if extra := root.Args(); len(extra) > 0 {
+			fmt.Fprintf(stderr, "vulnsuite: -version takes no arguments, got %q\n", extra)
+			return ExitUsage
+		}
 		if g.JSON {
 			// As `vulnsuite -json version`.
 			if err := cmdVersion().Run(ctx, g, root, nil); err != nil {
@@ -251,7 +261,7 @@ func mainWithEngine(ctx context.Context, eng engine.Engine, args []string, stdou
 		fmt.Fprintf(stderr, "vulnsuite %s: %v\n", cmd.Name, err)
 		return ExitUsage
 	}
-	if _, err := engines.Resolve(g.EngineKind); err != nil {
+	if err := checkEngineFlag(g.EngineKind); err != nil {
 		fmt.Fprintf(stderr, "vulnsuite %s: %v\n", cmd.Name, err)
 		return ExitUsage
 	}
@@ -274,6 +284,17 @@ func mainWithEngine(ctx context.Context, eng engine.Engine, args []string, stdou
 		return ExitFail
 	}
 	return ExitOK
+}
+
+// checkEngineFlag refuses an unknown -engine value for every command. An
+// unset flag ("") falls back to $VULNSUITE_ENGINE, which is only checked when
+// a command connects to an engine (Global.Engine).
+func checkEngineFlag(kind string) error {
+	if kind == "" {
+		return nil
+	}
+	_, err := engines.Resolve(kind)
+	return err
 }
 
 // parseInterleaved parses a command's flags wherever they appear among its

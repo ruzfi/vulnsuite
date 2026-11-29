@@ -69,7 +69,7 @@ func TestRunBuildsSidecarBeforeStart(t *testing.T) {
 		return nil
 	}
 	r := New(fe)
-	r.Reach = func(string, int, time.Duration) probes.Reach { return probes.Unreachable }
+	r.Reach = func(string, int, time.Duration, bool) probes.Reach { return probes.Unreachable }
 	ctx := context.Background()
 	h, err := r.Run(ctx, c, "vulnerable", DefaultExposure(), Options{Build: builder.Options{Pull: true}})
 	if err != nil {
@@ -126,7 +126,7 @@ func TestRunOverriddenBuiltSidecar(t *testing.T) {
 	c := builtSidecarContract(t)
 	fe := enginetest.New()
 	r := New(fe)
-	r.Reach = func(string, int, time.Duration) probes.Reach { return probes.Unreachable }
+	r.Reach = func(string, int, time.Duration, bool) probes.Reach { return probes.Unreachable }
 	h, err := r.Run(context.Background(), c, "patched", DefaultExposure(), Options{Build: builder.Options{Pull: true}})
 	if err != nil {
 		t.Fatal(err)

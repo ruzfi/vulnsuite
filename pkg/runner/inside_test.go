@@ -25,7 +25,7 @@ func isHealthcheck(cmd string) bool { return strings.Contains(cmd, "/proc/net/tc
 // default internal mode on Docker Desktop/OrbStack, macvlan).
 func unreachableRunner(fe *enginetest.Fake) *Runner {
 	r := New(fe)
-	r.Reach = func(string, int, time.Duration) probes.Reach { return probes.Unreachable }
+	r.Reach = func(string, int, time.Duration, bool) probes.Reach { return probes.Unreachable }
 	return r
 }
 
@@ -243,7 +243,7 @@ func TestListenScript(t *testing.T) {
 func TestUnreachableTargetShortTimeoutStillChecksInside(t *testing.T) {
 	fe := enginetest.New()
 	r := New(fe)
-	r.Reach = func(string, int, time.Duration) probes.Reach {
+	r.Reach = func(string, int, time.Duration, bool) probes.Reach {
 		time.Sleep(700 * time.Millisecond)
 		return probes.Unreachable
 	}

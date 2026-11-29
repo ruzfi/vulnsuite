@@ -59,10 +59,10 @@ func TestPortProxyWithoutListener(t *testing.T) {
 	ctx := context.Background()
 	port := proxyServer(t)
 
-	if WaitForPort(ctx, "127.0.0.1", port, 1500*time.Millisecond) {
+	if WaitForPort(ctx, "127.0.0.1", port, 1500*time.Millisecond, true) {
 		t.Error("WaitForPort: ready on a port proxy with nothing behind it")
 	}
-	if Reachability("127.0.0.1", port, time.Second) != Refused {
+	if Reachability("127.0.0.1", port, time.Second, true) != Refused {
 		t.Error("Reachability: a port proxy with nothing behind it must count as refused (answering, nothing listens yet)")
 	}
 
@@ -121,13 +121,13 @@ func TestListenerDetectedPromptly(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			start := time.Now()
-			if !WaitForPort(ctx, "127.0.0.1", port, 5*time.Second) {
+			if !WaitForPort(ctx, "127.0.0.1", port, 5*time.Second, true) {
 				t.Fatal("WaitForPort: not ready")
 			}
 			if took := time.Since(start); took > ListenerGrace+time.Second {
 				t.Fatalf("WaitForPort took %s", took)
 			}
-			if Reachability("127.0.0.1", port, time.Second) != Open {
+			if Reachability("127.0.0.1", port, time.Second, true) != Open {
 				t.Fatal("Reachability: not open")
 			}
 			tgt := Target{Host: "127.0.0.1", Port: port}

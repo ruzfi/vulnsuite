@@ -70,6 +70,9 @@ jobs:
           # receive secrets -- in those cases this step is tolerated and the
           # validation below is skipped, so CI does not hard-fail.
           token: ${{ secrets.TEMPLATES_RO || github.token }}
+          # The next step runs PR code: never leave the token in
+          # vulnsuite-templates/.git/config for it to read (#159).
+          persist-credentials: false
       - name: Validate vulnsuite-templates with this build
         if: steps.tmpl.outcome == 'success'
         run: go run ./cmd/vulnsuite -templates ./vulnsuite-templates validate -allow-unpinned
