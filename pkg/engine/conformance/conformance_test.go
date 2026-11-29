@@ -896,6 +896,40 @@ var cases = []conformanceCase{
 			}
 		}
 	}},
+	{"network_inspect_missing", func(t *testing.T, h *harness) {
+		// #159: a missing network is exists=false with no error, so callers
+		// (PruneNetwork) can tell "nothing there" from a failure.
+		n, exists, err := h.eng.NetworkInspect(bg(t), "vs-missing")
+		if err != nil || exists || n.ID != "" {
+			t.Fatalf("NetworkInspect(vs-missing) = %+v, %v, %v; want zero, false, nil", n, exists, err)
+		}
+	}},
+	{"network_inspect_daemon_error_is_error", func(t *testing.T, h *harness) {
+		h.fail(t, "GET", `^/networks/vs-net$`, 500, "network store unavailable")
+		if _, exists, err := h.eng.NetworkInspect(bg(t), "vs-net"); exists || !contains(err, "network store unavailable") {
+			t.Fatalf("NetworkInspect error = %v (exists %v), want the daemon's message", err, exists)
+		}
+	}},
+	{"network_inspect_keeps_managed_label", func(t *testing.T, h *harness) {
+		// #159: the managed label NetworkEnsure sets survives a round trip
+		// through NetworkInspect, with the caller's own labels beside it:
+		// PruneNetwork removes only a network that carries it.
+		spec := engine.NetworkSpec{Name: "vs-new", Internal: true, Labels: map[string]string{"dev.vulnsuite.test": "x"}}
+		created, err := h.eng.NetworkEnsure(bg(t), spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, exists, err := h.eng.NetworkInspect(bg(t), "vs-new")
+		if err != nil || !exists || n.ID != created.ID {
+			t.Fatalf("NetworkInspect(vs-new) = %+v, %v, %v; want id %q", n, exists, err, created.ID)
+		}
+		if n.Labels[engine.LabelManaged] != "true" || n.Labels["dev.vulnsuite.test"] != "x" {
+			t.Fatalf("NetworkInspect labels = %v; want %s=true and dev.vulnsuite.test=x", n.Labels, engine.LabelManaged)
+		}
+		if !n.Internal {
+			t.Fatalf("NetworkInspect reported %+v for an internal network", n)
+		}
+	}},
 	{"network_exists_daemon_error_is_error", func(t *testing.T, h *harness) {
 		h.fail(t, "GET", `^/networks/`, 500, "boom")
 		if ok, err := h.eng.NetworkExists(bg(t), "vs-net"); err == nil {

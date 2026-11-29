@@ -1606,25 +1606,30 @@ func (r *Runner) StopAll(ctx context.Context, templateID string) ([]string, erro
 	return names, errors.Join(errs...)
 }
 
-// PruneNetwork removes the internal network.
-func (r *Runner) PruneNetwork(ctx context.Context, network string) error {
+// PruneNetwork removes the internal network. removed reports whether a
+// network was actually removed: a network that does not exist is not an
+// error, but it is not reported as removed either (#159).
+func (r *Runner) PruneNetwork(ctx context.Context, network string) (removed bool, err error) {
 	if network == "" {
 		network = DefaultNetwork
 	}
 	n, exists, err := r.Engine.NetworkInspect(ctx, network)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !exists {
-		return nil
+		return false, nil
 	}
 	// Only a network vulnsuite created is removed: -network may name any
 	// network on the daemon, and an empty one someone else made must not
 	// go with a `stop -prune-net`.
 	if n.Labels[LabelManaged] != "true" {
-		return fmt.Errorf("network %s was not created by vulnsuite (no %s label); not removing it (remove it yourself with \"docker network rm %s\" if it is yours)", network, LabelManaged, network)
+		return false, fmt.Errorf("network %s was not created by vulnsuite (no %s label); not removing it (remove it yourself with \"docker network rm %s\" if it is yours)", network, LabelManaged, network)
 	}
-	return r.Engine.NetworkRemove(ctx, network)
+	if err := r.Engine.NetworkRemove(ctx, network); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func mergeEnv(a, b map[string]string) []string {

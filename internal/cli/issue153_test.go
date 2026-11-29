@@ -148,9 +148,10 @@ func TestUnknownEngineIsUsageError(t *testing.T) {
 			t.Errorf("%v: %d %s", args, code, errOut)
 		}
 	}
+	// $VULNSUITE_ENGINE is checked only when an engine is used (#159).
 	t.Setenv("VULNSUITE_ENGINE", "bogus")
-	if code, _, errOut := run(t, nil, "version"); code != ExitUsage || !strings.Contains(errOut, "$VULNSUITE_ENGINE") {
-		t.Errorf("VULNSUITE_ENGINE=bogus version: %d %s", code, errOut)
+	if code, _, errOut := runReal(t, "ps"); code != ExitUsage || !strings.Contains(errOut, "$VULNSUITE_ENGINE") {
+		t.Errorf("VULNSUITE_ENGINE=bogus ps: %d %s", code, errOut)
 	}
 	// An explicit valid -engine overrides the variable.
 	if code, _, errOut := run(t, nil, "-engine", "api", "version"); code != ExitOK {

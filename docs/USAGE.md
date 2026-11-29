@@ -49,11 +49,14 @@ SDK by default, or the built-in API client. Both follow the docker CLI's
 context (`DOCKER_CONTEXT`, else `currentContext` in `~/.docker/config.json`)
 when `DOCKER_HOST` is unset, and speak TLS to a `tcp://` daemon with
 `DOCKER_TLS_VERIFY` / `DOCKER_CERT_PATH` (`ca.pem`, `cert.pem`, `key.pem`).
-Any other `-engine` or `$VULNSUITE_ENGINE` value is a usage error (exit 2) for
-every command, `version` and `list` included. Connecting to the daemon (and the
+Any other `-engine` value is a usage error (exit 2) for every command, `version`
+and `list` included. A bad `$VULNSUITE_ENGINE` is the same usage error, but only
+for a command that talks to the daemon: `-version`, `help`, `list`, `info`,
+`validate` and `update-templates` still work. Connecting to the daemon (and the
 TLS handshake) gives up after 30 seconds on either client, and so does the first
 request when the daemon accepts the connection but never answers.
-`vulnsuite -json -version` prints the same object as `vulnsuite -json version`.
+`vulnsuite -json -version` prints the same object as `vulnsuite -json version`;
+`-version` takes no arguments (`vulnsuite -version extra` is exit 2).
 A selector is a folder (`web-servers`), a contract file, or a template id (a
 unique substring works: `-t grafana`). A bare name is always looked up in the
 templates directory, so a file or folder called `grafana` in your working
@@ -361,7 +364,8 @@ unchanged: non-zero whenever anything failed or was interrupted. The same holds
 for the bare `run -json` array: once the selection is resolved it is printed
 on every way out but a usage error (`[]` when a template fails to load or
 nothing came up), and `targets -json` prints `[]` when nothing is running,
-still exiting non-zero. With the daemon unreachable, `ps -json` prints `[]`,
+still exiting non-zero. With the daemon unreachable, `ps -json` and `images -json` print `[]`,
+`images -rm -json` prints `{"removed": [], "failed": []}`,
 `stop -json` prints `{"removed": [], "network_removed": false}` and `host
 -json` prints `{"error": "..."}`, all exiting 1. In `build`,
 jobs an interrupt stopped before they started are counted (`N ok, M failed, K
@@ -418,6 +422,9 @@ makes sense when stopping everything; with a selector it is a usage error.
 is a usage error too. Only a network vulnsuite created (labelled
 `dev.vulnsuite.managed`) is removed: `stop -prune-net -network some-other-net`
 leaves a network someone else made alone and says so, without failing the stop.
+A network that does not exist (a mistyped `-network`, say) is not reported as
+removed: `stop` warns on stderr, `network_removed` stays `false`, and it still
+exits 0.
 `run`
 also records a target's published ports and their schemes on the container
 (`dev.vulnsuite.ports`), so `targets` addresses it correctly even when its
