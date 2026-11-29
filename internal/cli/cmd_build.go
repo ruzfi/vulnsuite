@@ -513,25 +513,39 @@ func cmdImages() *Command {
 			fs.BoolVar(&rm, "rm", false, "remove every vulnsuite-built image")
 		},
 		NoArgs: true,
-		Run: func(ctx context.Context, g *Global, fs *flag.FlagSet, args []string) error {
+		Run: func(ctx context.Context, g *Global, fs *flag.FlagSet, args []string) (retErr error) {
+			type rmFailure struct {
+				Ref   string `json:"ref"`
+				Error string `json:"error"`
+			}
+			// With -json stdout always carries the result, as ps -json: []
+			// (or an empty -rm report) when the engine is unreachable too;
+			// the error goes to stderr (#159).
+			refs := []string{}
+			removed, failed := []string{}, []rmFailure{}
+			defer func() {
+				if !g.JSON {
+					return
+				}
+				var v any = refs
+				if rm {
+					v = map[string]any{"removed": removed, "failed": failed}
+				}
+				retErr = errors.Join(retErr, g.emitJSON(v))
+			}()
 			eng, err := g.Engine(ctx)
 			if err != nil {
 				return err
 			}
-			refs, err := eng.ImageList(ctx, contract.ImageRepoPrefix+"/")
+			list, err := eng.ImageList(ctx, contract.ImageRepoPrefix+"/")
 			if err != nil {
 				return err
 			}
-			sort.Strings(refs)
-			if refs == nil {
-				refs = []string{} // -json prints [] (not null) when there are none
+			sort.Strings(list)
+			if list != nil {
+				refs = list // -json prints [] (not null) when there are none
 			}
 			if rm {
-				type rmFailure struct {
-					Ref   string `json:"ref"`
-					Error string `json:"error"`
-				}
-				removed, failed := []string{}, []rmFailure{}
 				for _, r := range refs {
 					if err := eng.ImageRemove(ctx, r, true); err != nil {
 						g.errorf("could not remove %s: %v\n", r, err)
@@ -541,18 +555,13 @@ func cmdImages() *Command {
 					removed = append(removed, r)
 					g.printf("removed %s\n", r)
 				}
-				if g.JSON {
-					if err := g.emitJSON(map[string]any{"removed": removed, "failed": failed}); err != nil {
-						return err
-					}
-				}
 				if len(failed) > 0 {
 					return fmt.Errorf("%d of %d image(s) could not be removed", len(failed), len(refs))
 				}
 				return nil
 			}
 			if g.JSON {
-				return g.emitJSON(refs)
+				return nil // the deferred emit prints refs
 			}
 			if len(refs) == 0 {
 				g.printf("no vulnsuite images. build some with:  vulnsuite build -t <selector>\n")

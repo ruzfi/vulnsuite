@@ -773,10 +773,9 @@ func cmdStop() *Command {
 			// that cannot be removed (still in use, already gone) is a warning,
 			// not a failed stop.
 			var pruneErr error
-			if pruneNet && len(sel) == 0 {
-				if pruneErr = r.PruneNetwork(ctx, network); pruneErr == nil {
-					networkRemoved = true
-				}
+			pruneTried := pruneNet && len(sel) == 0
+			if pruneTried {
+				networkRemoved, pruneErr = r.PruneNetwork(ctx, network)
 			}
 			// -json: the deferred emit prints the result.
 			if !g.JSON {
@@ -794,6 +793,10 @@ func cmdStop() *Command {
 				g.printf("removed network %s\n", network)
 			case pruneErr != nil:
 				g.errorf("could not remove network %s: %v\n", network, pruneErr)
+			case pruneTried:
+				// Not an error (stop is idempotent), but never a false
+				// "removed": a mistyped -network names nothing (#159).
+				g.errorf("warning: network %s does not exist; nothing to remove\n", network)
 			}
 			return errors.Join(stopErrs...)
 		},

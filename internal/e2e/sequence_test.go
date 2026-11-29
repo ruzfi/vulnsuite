@@ -189,7 +189,7 @@ func TestSequenceVerify(t *testing.T) {
 				if _, err := r.StopAll(cctx, id); err != nil {
 					t.Errorf("cleanup: %v", err)
 				}
-				_ = r.PruneNetwork(cctx, netName)
+				_, _ = r.PruneNetwork(cctx, netName)
 				for _, state := range []string{"vulnerable", "patched"} {
 					_ = eng.ImageRemove(cctx, c.ImageTag(state), true)
 				}

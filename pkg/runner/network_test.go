@@ -113,8 +113,8 @@ func TestPruneNetworkRefusesUnmanaged(t *testing.T) {
 	fe, r := lifecycleRunner()
 	ctx := context.Background()
 	fe.Networks["user-net"] = engine.NetworkSpec{Name: "user-net"}
-	err := r.PruneNetwork(ctx, "user-net")
-	if err == nil || !strings.Contains(err.Error(), "not created by vulnsuite") {
+	removed, err := r.PruneNetwork(ctx, "user-net")
+	if removed || err == nil || !strings.Contains(err.Error(), "not created by vulnsuite") {
 		t.Fatalf("PruneNetwork(user-net) = %v, want a refusal", err)
 	}
 	if _, ok := fe.Networks["user-net"]; !ok {
@@ -125,13 +125,14 @@ func TestPruneNetworkRefusesUnmanaged(t *testing.T) {
 	if _, err := r.StopAll(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.PruneNetwork(ctx, DefaultNetwork); err != nil {
-		t.Fatalf("PruneNetwork(%s): %v", DefaultNetwork, err)
+	if removed, err := r.PruneNetwork(ctx, DefaultNetwork); err != nil || !removed {
+		t.Fatalf("PruneNetwork(%s) = %v, %v; want true, nil", DefaultNetwork, removed, err)
 	}
 	if _, ok := fe.Networks[DefaultNetwork]; ok {
 		t.Fatal("the managed network was not removed")
 	}
-	if err := r.PruneNetwork(ctx, DefaultNetwork); err != nil {
-		t.Fatalf("PruneNetwork of a missing network: %v", err)
+	// #159: a missing network is no error, and is not reported removed.
+	if removed, err := r.PruneNetwork(ctx, DefaultNetwork); err != nil || removed {
+		t.Fatalf("PruneNetwork of a missing network = %v, %v; want false, nil", removed, err)
 	}
 }
