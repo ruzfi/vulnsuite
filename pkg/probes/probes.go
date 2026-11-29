@@ -203,7 +203,9 @@ func RawHTTP(ctx context.Context, host string, port int, method, path string, he
 	d := net.Dialer{Timeout: timeout}
 	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
-		return nil, err
+		// A dial error is the only failure that says the target could not
+		// be reached; it is marked so runHTTP can tell it apart (#157).
+		return nil, &connError{err}
 	}
 	defer conn.Close()
 	defer closeOnDone(ctx, conn)()
@@ -488,7 +490,15 @@ func runHTTP(ctx context.Context, s *contract.HTTPProbe, t Target) (bool, string
 	}
 	resp, err := RawHTTP(ctx, t.Host, port, s.Method, path, s.Headers, s.Body, secs(s.Timeout, 10*time.Second), t.portScheme(s.Port) == "https")
 	if err != nil {
-		return false, "", &connError{fmt.Errorf("%s -> %v", path, err)}
+		// #157: only a failed dial means this machine could not reach the
+		// target. A connection that then fails (a bad status line, a TLS
+		// error, an empty reply) is the target's answer, and must not be
+		// hidden behind "could not verify from this machine".
+		var ce *connError
+		if errors.As(err, &ce) {
+			return false, "", &connError{fmt.Errorf("%s -> %v", path, err)}
+		}
+		return false, "", fmt.Errorf("%s -> %v", path, err)
 	}
 	var problems []string
 	if s.Status != nil && resp.Status != *s.Status {
@@ -847,13 +857,20 @@ func checkListener(conn net.Conn, grace time.Duration) ([]byte, bool) {
 	return nil, false
 }
 
-// Reachability tells whether host:port is open, refused, or unreachable. A
-// connection a port proxy accepts and then closes at once counts as refused:
-// the address answers, but nothing listens yet.
-func Reachability(host string, port int, timeout time.Duration) Reach {
+// Reachability tells whether host:port is open, refused, or unreachable.
+// proxied says host:port is a host-published port held by a port proxy (host
+// exposure mode): then a connection the proxy accepts and closes at once counts
+// as refused, since the address answers but nothing listens yet. Elsewhere
+// (#157) the connection reaches the target itself, so an accept means
+// something listens even if it closes at once (a tcpwrapped service), the
+// same rule as a tcp probe.
+func Reachability(host string, port int, timeout time.Duration, proxied bool) Reach {
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), timeout)
 	if err == nil {
 		defer conn.Close()
+		if !proxied {
+			return Open
+		}
 		if _, ok := checkListener(conn, min(ListenerGrace, timeout)); !ok {
 			return Refused
 		}
@@ -882,47 +899,56 @@ func isConnRefused(err error) bool {
 }
 
 // WaitForPort polls until something listens on host:port or the deadline
-// passes. A connection that a port proxy accepts and closes at once does not
-// count (see checkListener).
-func WaitForPort(ctx context.Context, host string, port int, timeout time.Duration) bool {
+// passes. proxied is as for Reachability: through a port proxy, a connection
+// accepted and closed at once does not count (see checkListener); elsewhere
+// any accepted connection does. No attempt runs past the deadline.
+func WaitForPort(ctx context.Context, host string, port int, timeout time.Duration, proxied bool) bool {
 	deadline := time.Now().Add(timeout)
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
-	for time.Now().Before(deadline) {
-		if ctx.Err() != nil {
+	for {
+		left := time.Until(deadline)
+		if left <= 0 || ctx.Err() != nil {
 			return false
 		}
-		d := net.Dialer{Timeout: 2 * time.Second}
+		d := net.Dialer{Timeout: min(2*time.Second, left)}
 		conn, err := d.DialContext(ctx, "tcp", addr)
 		if err == nil {
-			_, ok := checkListener(conn, ListenerGrace)
+			ok := true
+			if proxied {
+				_, ok = checkListener(conn, min(ListenerGrace, max(time.Until(deadline), time.Millisecond)))
+			}
 			conn.Close()
 			if ok {
 				return true
 			}
 		}
-		if !pause(ctx, 500*time.Millisecond) {
+		if !pause(ctx, min(500*time.Millisecond, max(time.Until(deadline), 0))) {
 			return false
 		}
 	}
-	return false
 }
 
-// WaitForHTTP polls an HTTP path until it answers with the wanted status (0 = any).
+// waitForHTTPAttempt is the longest one WaitForHTTP request may take.
+const waitForHTTPAttempt = 5 * time.Second
+
+// WaitForHTTP polls an HTTP path until it answers with the wanted status (0 =
+// any). Each request is clamped to the time left (#157), so the wait does not
+// overrun timeout by a request's length.
 func WaitForHTTP(ctx context.Context, host string, port int, scheme, path string, want int, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if ctx.Err() != nil {
+	for {
+		left := time.Until(deadline)
+		if left <= 0 || ctx.Err() != nil {
 			return false
 		}
-		resp, err := RawHTTP(ctx, host, port, "GET", path, nil, "", 5*time.Second, scheme == "https")
+		resp, err := RawHTTP(ctx, host, port, "GET", path, nil, "", min(waitForHTTPAttempt, left), scheme == "https")
 		if err == nil && (want == 0 || resp.Status == want) {
 			return true
 		}
-		if !pause(ctx, time.Second) {
+		if !pause(ctx, min(time.Second, max(time.Until(deadline), 0))) {
 			return false
 		}
 	}
-	return false
 }
 
 // pause sleeps for d, returning false early when ctx ends.

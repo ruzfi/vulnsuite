@@ -22,7 +22,7 @@ func TestRunPassesEmulationPlatform(t *testing.T) {
 		fe.ImagePlatforms[ref] = "linux/arm64"
 	}
 	r := New(fe)
-	r.Reach = func(string, int, time.Duration) probes.Reach { return probes.Unreachable }
+	r.Reach = func(string, int, time.Duration, bool) probes.Reach { return probes.Unreachable }
 	c := &contract.Contract{
 		APIVersion: contract.APIVersion,
 		Kind:       contract.Kind,

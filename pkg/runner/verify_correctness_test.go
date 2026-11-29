@@ -114,8 +114,9 @@ func TestSeedFailureIsRecordedAndFailsVerify(t *testing.T) {
 	}
 }
 
-// With verify unavailable (internal mode, unroutable), a failed seed is still
-// reported in the detail and as a problem.
+// With the network probes unavailable (internal mode, unroutable), a failed
+// seed is still reported in the detail and as a problem, and (#157) fails
+// verify instead of leaving it skipped.
 func TestSeedFailureReportedWhenVerifyCannotRun(t *testing.T) {
 	fe := enginetest.New()
 	fe.ExecFn = func(_, cmd string) (int, string, error) { // the seed fails; the in-container healthcheck passes
@@ -125,17 +126,18 @@ func TestSeedFailureReportedWhenVerifyCannotRun(t *testing.T) {
 		return 0, "", nil
 	}
 	r := New(fe)
-	r.Reach = func(string, int, time.Duration) probes.Reach { return probes.Unreachable }
+	r.Reach = func(string, int, time.Duration, bool) probes.Reach { return probes.Unreachable }
 	c := load(t, "redis-unauthenticated-access")
 	c.States["vulnerable"].Seed = []contract.SeedStep{{Run: "false"}}
 	h, err := r.Run(context.Background(), c, "vulnerable", DefaultExposure(), Options{Verify: true, Build: builder.Options{Pull: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h.VerifyOK != nil {
-		t.Fatalf("verify should be unverifiable here: %v", *h.VerifyOK)
+	if h.VerifyOK == nil || *h.VerifyOK {
+		t.Fatalf("a failed seed must fail verify even when the probes were skipped: %v %q", h.VerifyOK, h.VerifyDetail)
 	}
-	if !strings.Contains(h.VerifyDetail, `seed "false"`) || !strings.Contains(h.Problem(), "seed failed") {
+	if !strings.Contains(h.VerifyDetail, `seed "false"`) || !strings.Contains(h.VerifyDetail, "could not verify") ||
+		!strings.Contains(h.Problem(), "seed failed") {
 		t.Fatalf("detail=%q problem=%q", h.VerifyDetail, h.Problem())
 	}
 }
@@ -143,7 +145,7 @@ func TestSeedFailureReportedWhenVerifyCannotRun(t *testing.T) {
 func TestSeedsSkippedWhenNotReady(t *testing.T) {
 	fe := enginetest.New() // nothing listens on the published port
 	r := New(fe)
-	r.Reach = func(string, int, time.Duration) probes.Reach { return probes.Refused }
+	r.Reach = func(string, int, time.Duration, bool) probes.Reach { return probes.Refused }
 	c := load(t, "redis-unauthenticated-access")
 	c.States["vulnerable"].Seed = []contract.SeedStep{{Run: "seed-cmd"}}
 	h, err := r.Run(context.Background(), c, "vulnerable", Exposure{Mode: ModeHost, Bind: "127.0.0.1"},

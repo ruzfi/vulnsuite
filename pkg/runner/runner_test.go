@@ -99,7 +99,7 @@ func TestVerifyRemoteDaemonWildcardBind(t *testing.T) {
 func TestRunInternalBuildsSpecAndFleet(t *testing.T) {
 	fe := enginetest.New()
 	r := New(fe)
-	r.Reach = func(string, int, time.Duration) probes.Reach { return probes.Unreachable }
+	r.Reach = func(string, int, time.Duration, bool) probes.Reach { return probes.Unreachable }
 	c := load(t, "apache-httpd-2.4.49-cve-2021-41773")
 	ctx := context.Background()
 	// The fake's container IPs are not routable, so readiness falls back to
@@ -150,7 +150,7 @@ func TestRunInternalBuildsSpecAndFleet(t *testing.T) {
 func TestRunHostModeAndEnvCommandDevices(t *testing.T) {
 	fe := enginetest.New()
 	r := New(fe)
-	r.Reach = func(string, int, time.Duration) probes.Reach { return probes.Unreachable }
+	r.Reach = func(string, int, time.Duration, bool) probes.Reach { return probes.Unreachable }
 	c := load(t, "redis-unauthenticated-access")
 	ctx := context.Background()
 	exp := Exposure{Mode: ModeHost, Bind: "127.0.0.1", HostPort: 0}
@@ -239,7 +239,7 @@ func TestMergeEnvAndNames(t *testing.T) {
 func TestRefusesHostAccessWithoutConsent(t *testing.T) {
 	fe := enginetest.New()
 	r := New(fe)
-	r.Reach = func(string, int, time.Duration) probes.Reach { return probes.Unreachable }
+	r.Reach = func(string, int, time.Duration, bool) probes.Reach { return probes.Unreachable }
 	ctx := context.Background()
 	exp := Exposure{Mode: ModeInternal, Network: DefaultNetwork}
 
@@ -291,7 +291,7 @@ func freeTestPort(t *testing.T) int {
 func TestHostModeMultiPort(t *testing.T) {
 	fe := enginetest.New()
 	r := New(fe)
-	r.Reach = func(string, int, time.Duration) probes.Reach { return probes.Unreachable }
+	r.Reach = func(string, int, time.Duration, bool) probes.Reach { return probes.Unreachable }
 	c := &contract.Contract{
 		APIVersion: contract.APIVersion,
 		Kind:       "Target",
@@ -397,7 +397,7 @@ func TestRunningCarriesAllHostBindings(t *testing.T) {
 func TestHostModeDaemonAssignedPorts(t *testing.T) {
 	fe := enginetest.New()
 	r := New(fe)
-	r.Reach = func(string, int, time.Duration) probes.Reach { return probes.Unreachable }
+	r.Reach = func(string, int, time.Duration, bool) probes.Reach { return probes.Unreachable }
 	c := load(t, "redis-unauthenticated-access")
 	exp := Exposure{Mode: ModeHost, Bind: "127.0.0.1"}
 	h, err := r.Run(context.Background(), c, "vulnerable", exp, Options{ReadyTimeout: time.Second, Build: builder.Options{Pull: true}})
@@ -429,7 +429,7 @@ func TestHostModeDaemonAssignedPorts(t *testing.T) {
 func TestRunRecordsPublishedPortsLabel(t *testing.T) {
 	fe := enginetest.New()
 	r := New(fe)
-	r.Reach = func(string, int, time.Duration) probes.Reach { return probes.Unreachable }
+	r.Reach = func(string, int, time.Duration, bool) probes.Reach { return probes.Unreachable }
 	c := &contract.Contract{
 		APIVersion: contract.APIVersion,
 		Kind:       "Target",

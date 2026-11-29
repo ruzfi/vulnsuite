@@ -376,7 +376,8 @@ type Runner struct {
 	Builder *builder.Builder
 	// Reach decides whether a container address is routable from this host
 	// (default probes.Reachability; tests override it).
-	Reach func(host string, port int, timeout time.Duration) probes.Reach
+	// proxied is set in host mode, where host:port is a port proxy.
+	Reach func(host string, port int, timeout time.Duration, proxied bool) probes.Reach
 	// ExitPoll is how often awaitReady checks whether the container has
 	// exited (default 1s; tests shorten it).
 	ExitPoll time.Duration
@@ -983,8 +984,9 @@ func allTransportFailures(rs []probes.Result) bool {
 }
 
 // probeAddress is where a probe run on this host can reach the target, or ""
-// when it cannot (internal mode on Docker Desktop/OrbStack, macvlan, a remote
-// daemon).
+// when it cannot (no container IP, or internal mode with a remote daemon).
+// Docker Desktop/OrbStack report container IPs this host cannot route to;
+// waitReady finds that out and clears h.IP.
 func (r *Runner) probeAddress(h *Handle, c *contract.Contract) (string, int) {
 	if h.Exposure.Mode == ModeHost {
 		return h.EndpointHost, h.EndpointPort
@@ -992,7 +994,10 @@ func (r *Runner) probeAddress(h *Handle, c *contract.Contract) (string, int) {
 	// #151: a remote daemon's container IP is on that machine's bridge, and
 	// local and remote bridges often share a subnet (172.18.0.0/16): dialling
 	// it here could reach a local container instead. Check from inside.
-	if h.IP != "" && !h.DaemonRemote {
+	// #157: only internal mode: a macvlan IP is a LAN address, reachable from
+	// every machine except the daemon's own host, so with a remote daemon it is
+	// exactly the address to probe.
+	if h.IP != "" && !(h.DaemonRemote && h.Exposure.Mode == ModeInternal) {
 		return h.IP, c.Service.PrimaryPort().Container
 	}
 	return "", 0
@@ -1077,20 +1082,36 @@ func (r *Runner) watchExit(ctx context.Context, container string, exited chan<- 
 	}
 }
 
+// Reachability check budgets in waitReady.
+const (
+	reachTimeout = 2 * time.Second
+	reachRetry   = time.Second
+	// reachMinTimeout is the shortest dial a reachability check gets near the
+	// deadline: a zero dial timeout would mean none at all.
+	reachMinTimeout = 100 * time.Millisecond
+)
+
+// waitReady waits for the healthcheck to pass within timeout. #157: one
+// deadline, taken at entry, bounds every step: the reachability checks, the
+// fallback to the in-container check and the wait itself.
 func (r *Runner) waitReady(ctx context.Context, c *contract.Contract, h *Handle, timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
 	hc := c.Service.Healthcheck
 	host, port := r.probeAddress(h, c)
 	if host == "" {
 		// Cannot reach it from here: run the healthcheck inside the target.
-		h.Ready = r.waitReadyInside(ctx, c, h, time.Now().Add(timeout))
+		h.Ready = r.waitReadyInside(ctx, c, h, deadline)
 		return
 	}
 	if probeFromHereFutile(h) {
 		// A remote daemon's loopback-published port never comes up here; don't
 		// burn the whole healthcheck timeout against it. verify explains.
-		h.Ready = r.waitReadyInside(ctx, c, h, time.Now().Add(timeout))
+		h.Ready = r.waitReadyInside(ctx, c, h, deadline)
 		return
 	}
+	// #157: only host mode dials a port proxy; elsewhere a connection reaches
+	// the target itself (the rule runTCP uses).
+	proxied := h.Exposure.Mode == ModeHost
 	{
 		// Docker Desktop reports container IPs the host cannot route to, and a
 		// remote daemon publishes host ports on its own machine. A connection
@@ -1101,18 +1122,20 @@ func (r *Runner) waitReady(ctx context.Context, c *contract.Contract, h *Handle,
 		if reach == nil {
 			reach = probes.Reachability
 		}
-		if reach(host, port, 2*time.Second) == probes.Unreachable {
-			sleepCtx(ctx, time.Second)
-			if reach(host, port, 2*time.Second) == probes.Unreachable {
+		budget := func(d time.Duration) time.Duration {
+			return min(d, max(time.Until(deadline), reachMinTimeout))
+		}
+		if reach(host, port, budget(reachTimeout), proxied) == probes.Unreachable {
+			sleepCtx(ctx, min(reachRetry, max(time.Until(deadline), 0)))
+			if reach(host, port, budget(reachTimeout), proxied) == probes.Unreachable {
 				if h.Exposure.Mode != ModeHost {
 					h.IP = "" // verify will explain instead of failing
 				}
-				h.Ready = r.waitReadyInside(ctx, c, h, time.Now().Add(timeout))
+				h.Ready = r.waitReadyInside(ctx, c, h, deadline)
 				return
 			}
 		}
 	}
-	deadline := time.Now().Add(timeout)
 	switch {
 	case hc.HTTP != nil && h.Scheme != "":
 		path := hc.HTTP.Path
@@ -1132,9 +1155,9 @@ func (r *Runner) waitReady(ctx context.Context, c *contract.Contract, h *Handle,
 				hcPort = port
 			}
 		}
-		h.Ready = probes.WaitForPort(ctx, host, hcPort, time.Until(deadline))
+		h.Ready = probes.WaitForPort(ctx, host, hcPort, time.Until(deadline), proxied)
 	default:
-		h.Ready = probes.WaitForPort(ctx, host, port, time.Until(deadline))
+		h.Ready = probes.WaitForPort(ctx, host, port, time.Until(deadline), proxied)
 	}
 }
 
@@ -1291,9 +1314,11 @@ func (r *Runner) verify(ctx context.Context, c *contract.Contract, st *contract.
 		sd += "\n" + h.VerifyDetail
 	}
 	h.VerifyDetail = sd
-	if h.VerifyOK != nil {
-		*h.VerifyOK = false
-	}
+	// #157: even when the probes were skipped (VerifyOK nil), a seed that
+	// failed or did not run fails verify, so the report does not read
+	// "verify: skipped".
+	failed := false
+	h.VerifyOK = &failed
 }
 
 func (r *Runner) runProbes(ctx context.Context, c *contract.Contract, st *contract.State, h *Handle) {

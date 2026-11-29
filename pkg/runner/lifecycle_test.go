@@ -36,7 +36,7 @@ func sidecarContract(id string, sidecars ...string) *contract.Contract {
 func lifecycleRunner() (*enginetest.Fake, *Runner) {
 	fe := enginetest.New()
 	r := New(fe)
-	r.Reach = func(string, int, time.Duration) probes.Reach { return probes.Unreachable }
+	r.Reach = func(string, int, time.Duration, bool) probes.Reach { return probes.Unreachable }
 	return fe, r
 }
 

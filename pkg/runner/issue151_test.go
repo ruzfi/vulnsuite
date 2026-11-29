@@ -101,7 +101,7 @@ func TestInternalRemoteDaemonDoesNotDialContainerIP(t *testing.T) {
 	fe.HostAddr = "tcp://10.0.0.5:2375"
 	r := New(fe)
 	dialled := false
-	r.Reach = func(string, int, time.Duration) probes.Reach { dialled = true; return probes.Open }
+	r.Reach = func(string, int, time.Duration, bool) probes.Reach { dialled = true; return probes.Open }
 	c := load(t, "redis-unauthenticated-access")
 	h, err := r.Run(context.Background(), c, "vulnerable", DefaultExposure(), Options{Verify: true, ReadyTimeout: 5 * time.Second, Build: builder.Options{Pull: true}})
 	if err != nil {
