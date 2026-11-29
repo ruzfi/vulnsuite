@@ -614,8 +614,8 @@ func isGNUPatch(ctx context.Context) bool {
 
 // patchStaysInTree rejects a unified diff whose target paths are absolute or
 // contain a ".." segment, so applying it cannot write outside the source tree.
-// It reads every header that names a path: --- and +++, diff --git, and git's
-// rename from/to and copy from/to, decoding git's C-quoted form
+// It reads every header that names a path: --- and +++, a context diff's ***,
+// Index:, diff --git, and git's rename from/to and copy from/to, decoding git's C-quoted form
 // ("a/\056\056/x"). git apply refuses such paths itself; this is defence in
 // depth, and covers the GNU patch fallback too.
 func patchStaysInTree(patch string) error {
@@ -641,8 +641,11 @@ func patchStaysInTree(patch string) error {
 func patchHeaderPaths(line string) []string {
 	var rest string
 	switch {
-	case strings.HasPrefix(line, "--- "), strings.HasPrefix(line, "+++ "):
+	case strings.HasPrefix(line, "--- "), strings.HasPrefix(line, "+++ "),
+		strings.HasPrefix(line, "*** "): // a context diff's old-file header (#158)
 		rest = line[4:]
+	case strings.HasPrefix(line, "Index: "): // GNU patch falls back to it (#158)
+		rest = line[len("Index: "):]
 	case strings.HasPrefix(line, "diff --git "):
 		rest = line[len("diff --git "):]
 		var out []string

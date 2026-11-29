@@ -40,6 +40,11 @@ func FuzzParse(f *testing.F) {
 		"metadata: {variant: x}\n",
 		"base: {kind: image}\nstates: {vulnerable: {overlay: [{src: a, dest: b}]}}\n",
 		"requires: {probe: {run: x, reason: y, timeout: 0s}}\n",
+		// #158
+		"service: {environment: {\"A=B\": x, \"\": y}}\n",
+		"service: {environment: {1.0: x, 1: y}}\n",
+		"states: {vulnerable: {environment: {~: x}}}\n",
+		"base: {kind: image, image: \"nginx@sha256:abc\"}\n",
 	} {
 		f.Add([]byte(s))
 	}

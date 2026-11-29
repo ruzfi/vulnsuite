@@ -15,7 +15,9 @@ relative to that folder, so a template is self-contained.
 Unknown fields are rejected, and so is a value of the wrong type: a quoted
 number where an integer is expected (`container: "80"`), a number or `null`
 where a string is expected (`summary: 123`, an `environment` value of `1`,
-`true` or `null` -- quote it: `FOO: "1"`). A file must hold a single YAML
+`true` or `null` -- quote it: `FOO: "1"`). The keys of a map (`environment`,
+`build_args`, a state's `sidecars`) must be strings too: `1:` or `~:` is
+rejected; quote it. A file must hold a single YAML
 document. YAML anchors, aliases and merge keys (`<<: *base`) may be used; a
 value reached through one must have the type required where it is used, and a
 merged key must be a field of the mapping it is merged into. A key the mapping
@@ -133,7 +135,7 @@ base: { kind: build, context: src, dockerfile: Dockerfile, build_args: {} }
 | --- | --- |
 | `ports` | required; `{ container: 80, protocol: http }`. Protocols: `http`, `https`, `tcp`, `ssh`, `ftp`, `smtp`, `redis`, `mysql`, `postgres`. The first HTTP port (else the first port) is the **primary** port a scanner is pointed at, always published. Add `publish: true` to a secondary port to publish it too (host mode) and include it in scanner target lists; unmarked secondary ports stay internal. Container ports must be unique. |
 | `command` | string or list; overrides the image command |
-| `environment` | map; merged with the state's environment (state wins) |
+| `environment` | map; merged with the state's environment (state wins). Names must match `^[A-Za-z_][A-Za-z0-9_.-]*$` (also for a sidecar's `environment`); values may contain newlines |
 | `healthcheck` | `{ http: { path, status }, timeout: 60s }` or `{ tcp: { port }, timeout }` (not both: an `http` check uses the primary port); `timeout` is `<n>s|m|h`, greater than 0 and at most `24h` (default 60s). When the target cannot be reached from the machine running vulnsuite, it is checked from inside the target: the port must be listening, and an `http` check uses `curl` if the image has it |
 | `sidecars` | helper containers `{ name, image, digest, command, environment }` (names unique, matching `^[A-Za-z0-9][A-Za-z0-9_.-]*$`: a name is part of the sidecar's container name and its network alias) started with each target state on a private network shared only with that state's target, reachable there by `name` in every exposure mode; each state gets its own sidecars (`command` sets the container command, e.g. a `server ...` arg list for a clustered node). Instead of `image`/`digest` a sidecar may have a `build: { context, dockerfile, build_args }` to run an image built from the template, e.g. a driver or fake-DNS sidecar that runs the template's own scripts: exactly one of `image` and `build` is set, and a `build` takes no `digest`. See **Built sidecars** below |
 | `user` | run-as `uid` or `uid:gid` |
@@ -543,7 +545,7 @@ rather than failed; use `-expose host` or scan from a container.
 
 | Rule | Level | Meaning |
 | --- | --- | --- |
-| `unpinned-base` | error (warning with `-allow-unpinned`) | image has no digest / source has no commit, or a commit that is not a commit id (a branch or tag). An inline digest (`image@sha256:...`) pins only when it is a full `sha256:` and 64 hex digits |
+| `unpinned-base` | error (warning with `-allow-unpinned`) | image has no digest / source has no commit, or a commit that is not a commit id (a branch or tag). An inline digest (`image@sha256:...`) must be a full `sha256:` and 64 hex digits; a malformed one (`nginx@sha256:abc`) is rejected when the contract is parsed |
 | `digest-conflict` | error | an image (base, state, sidecar or state sidecar override) writes an inline `@sha256:` digest that differs from its `digest` field; the field wins, so the inline one is never used |
 | `unpinned-state-image` | error (warning with `-allow-unpinned`) | a state's `image` override has no digest |
 | `unpinned-sidecar` | error (warning with `-allow-unpinned`) | a sidecar image, or a state's sidecar override, has no digest (a sidecar with a `build` is pinned by its content) |

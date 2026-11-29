@@ -122,6 +122,12 @@ var decoderOnly = map[string]decoderOnlyRule{
 		files:     []string{"tag-local.yaml"},
 		yamlLevel: true,
 	},
+	"string-keys": {
+		why: "a mapping key's YAML type is syntax the schema never sees: JSON object keys are strings, so `1` and " +
+			"`~` reach it as \"1\" and \"null\"; the decoder requires every key of a map field to be a string (#158)",
+		match: regexp.MustCompile(`: key must be a string, got `),
+		files: []string{"build-args-int-key.yaml", "state-env-key-null.yaml"},
+	},
 	"anchors": {
 		why: "anchors and aliases are YAML syntax the schema sees resolved: each anchor is defined once, " +
 			"before any alias to it, and the expanded document is bounded",

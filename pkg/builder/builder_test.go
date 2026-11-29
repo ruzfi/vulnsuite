@@ -243,6 +243,11 @@ func TestPatchStaysInTree(t *testing.T) {
 		"crlf":            "--- a/ok\r\n+++ b/../evil\r\n",
 		"backslash":       "+++ b/..\\evil\n",
 		"unterminated":    "+++ \"b/../evil\n",
+		// #158: a context diff's *** header and GNU patch's Index: header
+		"context-old":  "*** a/../../etc/x\t2024-01-01 00:00:00\n--- a/ok\t2024-01-01 00:00:00\n",
+		"context-abs":  "*** /etc/x\n--- b/ok\n",
+		"index-dotdot": "Index: ../../etc/x\n===================================================================\n",
+		"index-abs":    "Index: /etc/passwd\n",
 	} {
 		if err := patchStaysInTree(write(name+".patch", body)); err == nil {
 			t.Errorf("%s: patch should be rejected", name)
@@ -253,6 +258,8 @@ func TestPatchStaysInTree(t *testing.T) {
 		"rename-ok":   "diff --git a/old b/new\nrename from old\nrename to dir/new\n",
 		"timestamp":   "--- a/app.py\t2024-01-01 00:00:00\n+++ b/app.py\t2024-01-01 00:00:00\n",
 		"dotdot-name": "--- a/x..y\n+++ b/x..y\n",
+		"context-ok": "Index: app.py\n*** a/app.py\t2024-01-01 00:00:00\n--- b/app.py\t2024-01-01 00:00:00\n" +
+			"***************\n*** 1,2 ****\n! x\n--- 1,2 ----\n! y\n",
 	} {
 		if err := patchStaysInTree(write(name+".patch", body)); err != nil {
 			t.Errorf("%s: patch rejected: %v", name, err)

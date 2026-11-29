@@ -3,6 +3,8 @@ package validator
 import (
 	"strings"
 	"testing"
+
+	"github.com/ruzfi/vulnsuite/pkg/contract"
 )
 
 const pinHead = `apiVersion: vulnsuite/v1
@@ -108,7 +110,9 @@ func TestPinningSourceCommit(t *testing.T) {
 }
 
 // Issue #152 item 6: an inline digest must be a full sha256 digest to pin, and
-// one that differs from the digest field (which wins) is an error.
+// one that differs from the digest field (which wins) is an error. Since #158
+// a malformed inline digest is rejected when the contract is parsed, rather
+// than passing as unpinned (under -allow-unpinned) and failing at pull.
 func TestPinningInlineDigest(t *testing.T) {
 	other := "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	for _, tc := range []struct {
@@ -119,9 +123,6 @@ func TestPinningInlineDigest(t *testing.T) {
 		{image: "httpd@" + pinned},
 		{image: "httpd", digest: pinned},
 		{image: "httpd@" + pinned, digest: pinned},
-		{image: "httpd@sha256:", unpinned: true},
-		{image: "httpd@sha256:zzz", unpinned: true},
-		{image: "httpd@" + strings.ToUpper(pinned[7:]), unpinned: true},
 		{image: "httpd@" + other, digest: pinned, conflict: true},
 	} {
 		base := "base: { kind: image, image: \"" + tc.image + "\""
@@ -136,6 +137,13 @@ func TestPinningInlineDigest(t *testing.T) {
 		cf := findingsFor(fs, "digest-conflict")
 		if (len(cf) > 0) != tc.conflict || (tc.conflict && cf[0].Level != Error) {
 			t.Errorf("%s/%s: digest-conflict = %v, want %v", tc.image, tc.digest, cf, tc.conflict)
+		}
+	}
+	for _, image := range []string{"httpd@sha256:", "httpd@sha256:zzz", "nginx@sha256:abc",
+		"httpd@" + strings.ToUpper(pinned[7:]), "httpd@" + pinned + "@" + pinned} {
+		doc := pinHead + "base: { kind: image, image: \"" + image + "\", digest: " + pinned + " }\nstates:\n  vulnerable: {}\n"
+		if _, err := contract.Parse([]byte(doc)); err == nil || !strings.Contains(err.Error(), "the digest after @") {
+			t.Errorf("%s: want a parse error for the malformed inline digest, got %v", image, err)
 		}
 	}
 	doc := pinHead + `  sidecars:

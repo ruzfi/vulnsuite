@@ -562,6 +562,13 @@ func (c checker) checkNodeType(n ast.Node, t reflect.Type, loc string) error {
 				}
 				continue
 			}
+			// #158: a key must be a string, as JSON object keys (and so the
+			// schema's view) are. `1.0` and `1` would otherwise collide as
+			// "1", and `~` would become "" to the decoder and "null" to
+			// the schema.
+			if kn, ktag := c.unwrapTag(e.Key); kindOf(kn, ktag) != "a string" {
+				return se(join(loc, c.keyName(e.Key)), "key must be a string, got %s; quote it", kindOf(kn, ktag))
+			}
 			if err := c.checkNodeType(e.Value, t.Elem(), join(loc, c.keyName(e.Key))); err != nil {
 				return err
 			}

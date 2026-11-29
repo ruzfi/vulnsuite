@@ -1,0 +1,28 @@
+# #158: inline digests that pin, string-keyed environments with plain names
+# (values may hold newlines), one with a !!str-tagged key.
+apiVersion: vulnsuite/v1
+kind: Target
+metadata:
+  id: demo-target
+  summary: demo
+  vuln_refs: [CVE-2021-41773]
+  severity: high
+base:
+  kind: image
+  image: httpd:2.4.49@sha256:0000000000000000000000000000000000000000000000000000000000000000
+service:
+  ports: [ { container: 80, protocol: http } ]
+  environment: { A.b-c_1: "line1\nline2", !!str K: y }
+  sidecars:
+    - { name: db, image: "redis:7@sha256:0000000000000000000000000000000000000000000000000000000000000000", environment: { REDIS_ARGS: "--save ''" } }
+  healthcheck: { http: { path: /, status: 200 }, timeout: 60s }
+states:
+  vulnerable:
+    environment: { MODE: vuln }
+    verify:
+      - http: { raw_path: "/a/..%2e/etc/passwd", status: 200, body_matches: "root:" }
+  patched:
+    image: httpd:2.4.51@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    sidecars: { db: { image: "redis:8@sha256:0000000000000000000000000000000000000000000000000000000000000000" } }
+    verify:
+      - http: { raw_path: "/a/..%2e/etc/passwd", status_in: [403, 404] }
