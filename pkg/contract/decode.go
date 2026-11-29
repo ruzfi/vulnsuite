@@ -471,6 +471,9 @@ func (c *Contract) checkStructure(present map[string]any, sidecarKeys []map[stri
 	if b.Digest != "" && !digestRe.MatchString(b.Digest) {
 		return se("base/digest", "must look like sha256:<64 hex>")
 	}
+	if err := checkInlineDigest("base/image", b.Image); err != nil {
+		return err
+	}
 	if b.Dockerfile != "" {
 		if err := checkLocalPath(b.Dockerfile); err != nil {
 			return se("base/dockerfile", "%q %v", b.Dockerfile, err)
@@ -531,6 +534,9 @@ func (c *Contract) checkStructure(present map[string]any, sidecarKeys []map[stri
 		}
 		seenPort[p.Container] = true
 	}
+	if err := checkEnvKeys("service/environment", s.Environment); err != nil {
+		return err
+	}
 	if s.User != "" && !userRe.MatchString(s.User) {
 		return se("service/user", "must be uid or uid:gid")
 	}
@@ -588,6 +594,12 @@ func (c *Contract) checkStructure(present map[string]any, sidecarKeys []map[stri
 		if sc.Digest != "" && !digestRe.MatchString(sc.Digest) {
 			return se(loc+"/digest", "must look like sha256:<64 hex>")
 		}
+		if err := checkInlineDigest(loc+"/image", sc.Image); err != nil {
+			return err
+		}
+		if err := checkEnvKeys(loc+"/environment", sc.Environment); err != nil {
+			return err
+		}
 	}
 
 	if len(c.States) == 0 || !c.HasState(StateVulnerable) {
@@ -617,6 +629,9 @@ func (c *Contract) checkStructure(present map[string]any, sidecarKeys []map[stri
 		loc := "states/" + name
 		if st.Digest != "" && !digestRe.MatchString(st.Digest) {
 			return se(loc+"/digest", "must look like sha256:<64 hex>")
+		}
+		if err := checkInlineDigest(loc+"/image", st.Image); err != nil {
+			return err
 		}
 		// A source or build base builds every state from the same checkout or
 		// context; nothing runs FROM a state image there, so one would be
@@ -669,6 +684,9 @@ func (c *Contract) checkStructure(present map[string]any, sidecarKeys []map[stri
 			}
 			if ov.Digest != "" && !digestRe.MatchString(ov.Digest) {
 				return se(fmt.Sprintf("%s/sidecars/%s/digest", loc, scName), "must look like sha256:<64 hex>")
+			}
+			if err := checkInlineDigest(fmt.Sprintf("%s/sidecars/%s/image", loc, scName), ov.Image); err != nil {
+				return err
 			}
 			found := false
 			for _, sc := range c.Service.Sidecars {
@@ -750,6 +768,33 @@ const maxSidecarName = 100
 func keysAt(keys []map[string]any, i int) map[string]any {
 	if i < len(keys) {
 		return keys[i]
+	}
+	return nil
+}
+
+// checkInlineDigest checks the digest written inline in an image reference
+// (image@sha256:...): when there is one, it must be a full sha256 digest.
+// `nginx@sha256:abc` would otherwise pass as an unpinned image (under
+// -allow-unpinned) and fail only when it is pulled (#158).
+func checkInlineDigest(loc, image string) error {
+	if !strings.Contains(image, "@") {
+		return nil
+	}
+	if d := InlineDigest(image); !digestRe.MatchString(d) {
+		return se(loc, "%q: the digest after @ must look like sha256:<64 hex>", image)
+	}
+	return nil
+}
+
+// checkEnvKeys checks the names of an environment passed at run time
+// (service and sidecar environment): `A=B: x` would set A, and an empty name
+// is refused by Docker only when the container is created (#158). Values may
+// hold newlines, as nothing bakes them into a Dockerfile.
+func checkEnvKeys(loc string, env map[string]string) error {
+	for _, k := range sortedKeys(env) {
+		if err := CheckEnvKey(k); err != nil {
+			return se(loc, "%v", err)
+		}
 	}
 	return nil
 }

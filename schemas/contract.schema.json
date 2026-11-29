@@ -274,7 +274,8 @@
             },
             "image": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "pattern": "^[^@]*(@sha256:[0-9a-f]{64})?$"
             },
             "digest": {
               "type": "string",
@@ -402,7 +403,11 @@
           "type": "object",
           "additionalProperties": {
             "type": "string"
-          }
+          },
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"
+          },
+          "description": "Passed at run time. Names are plain variable names; values may contain newlines."
         },
         "healthcheck": {
           "type": "object",
@@ -458,7 +463,8 @@
               },
               "image": {
                 "type": "string",
-                "minLength": 1
+                "minLength": 1,
+                "pattern": "^[^@]*(@sha256:[0-9a-f]{64})?$"
               },
               "digest": {
                 "type": "string",
@@ -500,6 +506,9 @@
                 "type": "object",
                 "additionalProperties": {
                   "type": "string"
+                },
+                "propertyNames": {
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"
                 }
               }
             },
@@ -697,6 +706,7 @@
       "properties": {
         "image": {
           "type": "string",
+          "pattern": "^[^@]*(@sha256:[0-9a-f]{64})?$",
           "description": "Per-state image override (reuse-if-matches): e.g. patched = a newer tag. Only for kind: image bases; a source or build base rejects it. Pin it with digest (`validate`: unpinned-state-image). Part of the content hash of an overlay build."
         },
         "digest": {
@@ -793,7 +803,8 @@
             "properties": {
               "image": {
                 "type": "string",
-                "minLength": 1
+                "minLength": 1,
+                "pattern": "^[^@]*(@sha256:[0-9a-f]{64})?$"
               },
               "digest": {
                 "type": "string",
