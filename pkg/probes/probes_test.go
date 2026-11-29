@@ -211,14 +211,14 @@ func TestTCPProbeAndReachability(t *testing.T) {
 	if r.OK {
 		t.Fatal("banner mismatch must fail")
 	}
-	if Reachability("127.0.0.1", addr.Port, time.Second) != Open {
+	if Reachability("127.0.0.1", addr.Port, time.Second, true) != Open {
 		t.Fatal("expected open")
 	}
 	l.Close()
-	if Reachability("127.0.0.1", addr.Port, time.Second) != Refused {
+	if Reachability("127.0.0.1", addr.Port, time.Second, true) != Refused {
 		t.Fatal("expected refused after close")
 	}
-	if Reachability("10.255.255.1", 9, 300*time.Millisecond) != Unreachable {
+	if Reachability("10.255.255.1", 9, 300*time.Millisecond, true) != Unreachable {
 		t.Fatal("expected unreachable")
 	}
 }

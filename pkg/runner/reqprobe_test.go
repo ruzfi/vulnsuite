@@ -48,7 +48,7 @@ func withProbe(t *testing.T, p contract.RequiresProbe) *contract.Contract {
 func TestRunRequiresProbe(t *testing.T) {
 	ctx := context.Background()
 	opts := Options{Build: builder.Options{Pull: true}}
-	unreachable := func(string, int, time.Duration) probes.Reach { return probes.Unreachable }
+	unreachable := func(string, int, time.Duration, bool) probes.Reach { return probes.Unreachable }
 
 	var specs []engine.ContainerSpec
 	fe := reqProbeFake(1, "no vbmi here\n", &specs)

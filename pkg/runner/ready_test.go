@@ -26,7 +26,7 @@ func TestAwaitReadyStopsWhenContainerExits(t *testing.T) {
 	fe.LogsFn = func(engine.ContainerSpec) string { return "booting\nfatal: bad config\n" }
 	r := New(fe)
 	r.ExitPoll = 50 * time.Millisecond
-	r.Reach = func(string, int, time.Duration) probes.Reach { return probes.Refused }
+	r.Reach = func(string, int, time.Duration, bool) probes.Reach { return probes.Refused }
 	c := load(t, "redis-unauthenticated-access")
 	start := time.Now()
 	h, err := r.Run(context.Background(), c, "vulnerable", Exposure{Mode: ModeHost, Bind: "127.0.0.1"},
@@ -57,7 +57,7 @@ func TestAwaitReadyTimeoutDetail(t *testing.T) {
 	fe := enginetest.New()
 	fe.LogsFn = func(engine.ContainerSpec) string { return "still starting\n" }
 	r := New(fe)
-	r.Reach = func(string, int, time.Duration) probes.Reach { return probes.Refused }
+	r.Reach = func(string, int, time.Duration, bool) probes.Reach { return probes.Refused }
 	c := load(t, "redis-unauthenticated-access")
 	h, err := r.Run(context.Background(), c, "vulnerable", Exposure{Mode: ModeHost, Bind: "127.0.0.1"},
 		Options{ReadyTimeout: time.Second, Build: builder.Options{Pull: true}})
@@ -77,7 +77,7 @@ func TestAwaitReadyTimeoutDetail(t *testing.T) {
 func TestAwaitReadyResetsStaleFields(t *testing.T) {
 	fe := enginetest.New() // the in-container healthcheck passes
 	r := New(fe)
-	r.Reach = func(string, int, time.Duration) probes.Reach { return probes.Unreachable }
+	r.Reach = func(string, int, time.Duration, bool) probes.Reach { return probes.Unreachable }
 	c := load(t, "redis-unauthenticated-access")
 	h, err := r.Run(context.Background(), c, "vulnerable", DefaultExposure(), Options{ReadyTimeout: time.Second, Build: builder.Options{Pull: true}})
 	if err != nil || !h.Ready {
