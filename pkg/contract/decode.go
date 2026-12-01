@@ -471,7 +471,7 @@ func (c *Contract) checkStructure(present map[string]any, sidecarKeys []map[stri
 	if b.Digest != "" && !digestRe.MatchString(b.Digest) {
 		return se("base/digest", "must look like sha256:<64 hex>")
 	}
-	if err := checkInlineDigest("base/image", b.Image); err != nil {
+	if err := checkImageRef("base/image", b.Image); err != nil {
 		return err
 	}
 	if b.Dockerfile != "" {
@@ -584,8 +584,8 @@ func (c *Contract) checkStructure(present map[string]any, sidecarKeys []map[stri
 			}
 		} else if sc.Name == "" || sc.Image == "" {
 			return se(loc, "name and image are required")
-		} else if !sidecarNameRe.MatchString(sc.Name) {
-			return se(loc+"/name", "%q must match %s: a sidecar's name is part of its container name and its network alias", sc.Name, sidecarNameRe)
+		} else if !sidecarNameRe.MatchString(sc.Name) || len(sc.Name) > maxSidecarName {
+			return se(loc+"/name", sidecarNameMsg, sc.Name, sidecarNameRe, maxSidecarName)
 		}
 		if seenSidecar[sc.Name] {
 			return se(loc+"/name", "sidecar %q is declared more than once", sc.Name)
@@ -594,7 +594,7 @@ func (c *Contract) checkStructure(present map[string]any, sidecarKeys []map[stri
 		if sc.Digest != "" && !digestRe.MatchString(sc.Digest) {
 			return se(loc+"/digest", "must look like sha256:<64 hex>")
 		}
-		if err := checkInlineDigest(loc+"/image", sc.Image); err != nil {
+		if err := checkImageRef(loc+"/image", sc.Image); err != nil {
 			return err
 		}
 		if err := checkEnvKeys(loc+"/environment", sc.Environment); err != nil {
@@ -630,7 +630,7 @@ func (c *Contract) checkStructure(present map[string]any, sidecarKeys []map[stri
 		if st.Digest != "" && !digestRe.MatchString(st.Digest) {
 			return se(loc+"/digest", "must look like sha256:<64 hex>")
 		}
-		if err := checkInlineDigest(loc+"/image", st.Image); err != nil {
+		if err := checkImageRef(loc+"/image", st.Image); err != nil {
 			return err
 		}
 		// A source or build base builds every state from the same checkout or
@@ -685,7 +685,7 @@ func (c *Contract) checkStructure(present map[string]any, sidecarKeys []map[stri
 			if ov.Digest != "" && !digestRe.MatchString(ov.Digest) {
 				return se(fmt.Sprintf("%s/sidecars/%s/digest", loc, scName), "must look like sha256:<64 hex>")
 			}
-			if err := checkInlineDigest(fmt.Sprintf("%s/sidecars/%s/image", loc, scName), ov.Image); err != nil {
+			if err := checkImageRef(fmt.Sprintf("%s/sidecars/%s/image", loc, scName), ov.Image); err != nil {
 				return err
 			}
 			found := false
@@ -757,12 +757,18 @@ func (c *Contract) checkStructure(present map[string]any, sidecarKeys []map[stri
 	return nil
 }
 
-// sidecarNameRe is the name of a built sidecar, which is part of its image
-// tag (sidecar-<name>-<hash>): a Docker tag's characters, at most
-// maxSidecarName long so the tag stays within Docker's 128.
+// sidecarNameRe is the name of a sidecar, which is its network alias and part
+// of a built sidecar's image tag (sidecar-<name>-<hash>): a Docker tag's
+// characters, at most maxSidecarName long.
 var sidecarNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
-const maxSidecarName = 100
+// maxSidecarName is the longest DNS label (RFC 1035): a sidecar resolves
+// under its name, and a resolver refuses a longer label (#165). It also keeps
+// a built sidecar's tag within Docker's 128 characters.
+const maxSidecarName = 63
+
+// sidecarNameMsg explains a bad sidecar name.
+const sidecarNameMsg = "%q must match %s and be at most %d characters: a sidecar's name is its network alias (a DNS label), part of its container name and of a built sidecar's image tag"
 
 // keysAt returns the i-th sidecar's key set (nil when out of range).
 func keysAt(keys []map[string]any, i int) map[string]any {
@@ -782,6 +788,45 @@ func checkInlineDigest(loc, image string) error {
 	}
 	if d := InlineDigest(image); !digestRe.MatchString(d) {
 		return se(loc, "%q: the digest after @ must look like sha256:<64 hex>", image)
+	}
+	return nil
+}
+
+// imageRefPattern is Docker's image reference grammar (distribution/reference:
+// NameRegexp, then an optional TagRegexp tag), with the digest narrowed to the
+// only form a contract accepts, @sha256:<64 hex>. schemas/contract.schema.json
+// uses the same pattern for every image field, and TestImageRefPattern checks
+// it against the distribution/reference module. A reference that does not
+// match (whitespace, a newline, upper case in the repository) cannot be
+// pulled, and a newline would add an instruction to a generated FROM line.
+const imageRefPattern = `^(?:(?:(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])(?:\.(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]))*|\[(?:[a-fA-F0-9:]+)\])(?::[0-9]+)?/)?` +
+	`[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*)*` +
+	`(?::[\w][\w.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$`
+
+var imageRefRe = regexp.MustCompile(imageRefPattern)
+
+// checkImageRef checks an image reference: a full digest when one is written
+// inline, and Docker's reference grammar. "" (an image left out) passes.
+func checkImageRef(loc, image string) error {
+	if image == "" {
+		return nil
+	}
+	if err := checkInlineDigest(loc, image); err != nil {
+		return err
+	}
+	if err := CheckImageRef(image); err != nil {
+		return se(loc, "%v", err)
+	}
+	return nil
+}
+
+// CheckImageRef reports whether image is a valid Docker image reference
+// (name[:tag][@sha256:<64 hex>], lower-case repository, no whitespace or
+// control characters). The builder re-checks the reference it writes into a
+// generated FROM line with it.
+func CheckImageRef(image string) error {
+	if !imageRefRe.MatchString(image) {
+		return fmt.Errorf("%q is not a valid image reference (name[:tag][@sha256:<64 hex>]: a lower-case repository, no whitespace or control characters)", image)
 	}
 	return nil
 }
@@ -815,7 +860,7 @@ func checkSidecarBuild(loc string, sc Sidecar, present map[string]any) error {
 		return se(loc+"/name", "is required")
 	}
 	if !sidecarNameRe.MatchString(sc.Name) || len(sc.Name) > maxSidecarName {
-		return se(loc+"/name", "%q must match %s and be at most %d characters: a built sidecar's name is part of its image tag", sc.Name, sidecarNameRe, maxSidecarName)
+		return se(loc+"/name", sidecarNameMsg, sc.Name, sidecarNameRe, maxSidecarName)
 	}
 	b := sc.Build
 	if b.Context == "" {

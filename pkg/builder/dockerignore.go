@@ -78,6 +78,17 @@ func parseDockerignore(data []byte) (*dockerignore, error) {
 		if len(line) > 1 && line[0] == '/' {
 			line = line[1:]
 		}
+		if !exception && strings.HasPrefix(line, "!") {
+			// Docker reads the "!" once more after cleaning (ignorefile.ReadAll
+			// cleans, then patternmatcher.New strips a leading "!"), so
+			// "./!b" and "/!b" are exceptions for "b", not literal names. What
+			// follows that "!" is neither trimmed nor cleaned again.
+			exception = true
+			line = line[1:]
+			if line == "" {
+				return nil, fmt.Errorf(`.dockerignore line %d: illegal exclusion pattern: "!"`, n)
+			}
+		}
 		match, err := ignorePattern(line)
 		if err != nil {
 			return nil, fmt.Errorf(".dockerignore line %d: %w", n, err)

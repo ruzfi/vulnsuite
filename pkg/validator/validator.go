@@ -69,6 +69,7 @@ func (v *Validator) Check(c *contract.Contract) []Finding {
 	out = append(out, v.states(c)...)
 	out = append(out, v.verify(c)...)
 	out = append(out, v.ports(c)...)
+	out = append(out, v.aliases(c)...)
 	out = append(out, v.portRefs(c)...)
 	out = append(out, v.shadowed(c)...)
 	out = append(out, v.provenance(c)...)
@@ -393,10 +394,7 @@ func (v *Validator) filesExist(c *contract.Contract) []Finding {
 					"build context " + c.Base.Context + " not found in the template folder"})
 				break
 			}
-			df := c.Base.Dockerfile
-			if df == "" {
-				df = "Dockerfile"
-			}
+			df := c.Base.DockerfilePath()
 			// A state may overlay its own Dockerfile into the context (the
 			// builder reads generated files first), so the context needs one
 			// only for the states that do not.
@@ -646,6 +644,31 @@ func (v *Validator) ports(c *contract.Contract) []Finding {
 			"no healthcheck; the runner cannot tell when the target is ready"})
 	} else if _, err := contract.ParseDuration(c.Service.Healthcheck.Timeout, 0); err != nil {
 		out = append(out, Finding{Error, c.ID(), "bad-timeout", err.Error()})
+	}
+	return out
+}
+
+// aliases checks the network aliases a run gives the target: <id>-<state> on
+// the network it is attached to (and its sidecar network), and the bare id
+// on the sidecar network when there are sidecars. Each label between dots
+// must fit a DNS label (63 characters) or the alias cannot be resolved; an id
+// may be up to 80 characters and a dot in it ("php-8.2-...") splits the
+// labels (#165). Sidecar names are bounded when the contract is parsed.
+func (v *Validator) aliases(c *contract.Contract) []Finding {
+	var names []string
+	if len(c.Service.Sidecars) > 0 {
+		names = append(names, c.ID())
+	}
+	for _, state := range c.DeclaredStates() {
+		names = append(names, contract.TargetAlias(c.ID(), state))
+	}
+	var out []Finding
+	for _, n := range names {
+		if l := contract.LongDNSLabel(n); l != "" {
+			out = append(out, Finding{Error, c.ID(), "alias-label-too-long",
+				fmt.Sprintf("network alias %s has a %d-character DNS label %q (at most %d), so it cannot be resolved; shorten the id",
+					n, len(l), l, contract.MaxDNSLabel)})
+		}
 	}
 	return out
 }

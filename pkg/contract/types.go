@@ -307,6 +307,7 @@ var nonEmptyKeys = map[reflect.Type]map[string]bool{
 	reflect.TypeOf(Metadata{}):        {"disclosed": true, "group": true, "variant": true},
 	reflect.TypeOf(RequiresProbe{}):   {"timeout": true},
 	reflect.TypeOf(rawService{}):      {"user": true},
+	reflect.TypeOf(Port{}):            {"protocol": true},
 	reflect.TypeOf(Healthcheck{}):     {"timeout": true},
 	reflect.TypeOf(Sidecar{}):         {"digest": true},
 	reflect.TypeOf(rawState{}):        {"digest": true, "patch": true},

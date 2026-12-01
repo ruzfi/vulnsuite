@@ -139,6 +139,44 @@ states:
 	}
 }
 
+// An alias label over 63 characters cannot be resolved (#165): the id from
+// the issue gives "2-cve-...-patch-vulnerable", 64 characters after the dot.
+func TestAliasLabelTooLong(t *testing.T) {
+	v := &Validator{}
+	if _, bad := rules(v.Check(parse(t, base)))["alias-label-too-long"]; bad {
+		t.Fatal("a short id has no long alias label")
+	}
+	id := "php-8.2-cve-2026-109618-multipart-rce-version-upgrade-patch"
+	c := parse(t, strings.Replace(base, "id: lint-demo", "id: "+id, 1))
+	fs := v.Check(c)
+	if rules(fs)["alias-label-too-long"] != Error {
+		t.Fatalf("alias-label-too-long expected: %v", fs)
+	}
+	var msgs []string
+	for _, f := range fs {
+		if f.Rule == "alias-label-too-long" {
+			msgs = append(msgs, f.Message)
+		}
+	}
+	// vulnerable is too long (64), patched fits (61).
+	if len(msgs) != 1 || !strings.Contains(msgs[0], id+"-vulnerable") || !strings.Contains(msgs[0], "64-character") {
+		t.Fatalf("findings: %v", msgs)
+	}
+	// With a sidecar, the bare id is an alias too: 70 characters, no dot.
+	long := strings.Repeat("a", 70)
+	c = parse(t, strings.Replace(strings.Replace(base, "id: lint-demo", "id: "+long, 1),
+		"healthcheck:", "sidecars: [ { name: db, image: redis:7 } ], healthcheck:", 1))
+	n := 0
+	for _, f := range v.Check(c) {
+		if f.Rule == "alias-label-too-long" {
+			n++
+		}
+	}
+	if n != 3 {
+		t.Fatalf("want the id and both state aliases flagged, got %d", n)
+	}
+}
+
 func TestRequiresRules(t *testing.T) {
 	v := &Validator{}
 	doc := strings.Replace(base, "service: { ports: [ { container: 80, protocol: http } ], healthcheck: { tcp: { port: 80 }, timeout: 10s } }",

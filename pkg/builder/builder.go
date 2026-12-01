@@ -414,10 +414,7 @@ func (b *Builder) buildLocal(ctx context.Context, c *contract.Contract, st *cont
 	if err := addOverlays(mc, c, st); err != nil {
 		return err
 	}
-	dockerfile := c.Base.Dockerfile
-	if dockerfile == "" {
-		dockerfile = "Dockerfile"
-	}
+	dockerfile := c.Base.DockerfilePath()
 	if err := bakeEnv(mc, dockerfile, st.Environment); err != nil {
 		return err
 	}
@@ -455,10 +452,7 @@ func (b *Builder) buildSource(ctx context.Context, c *contract.Contract, st *con
 	if err := addOverlays(mc, c, st); err != nil {
 		return err
 	}
-	dockerfile := c.Base.Dockerfile
-	if dockerfile == "" {
-		dockerfile = "Dockerfile"
-	}
+	dockerfile := c.Base.DockerfilePath()
 	if err := bakeEnv(mc, dockerfile, st.Environment); err != nil {
 		return err
 	}

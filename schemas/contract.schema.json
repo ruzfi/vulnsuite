@@ -275,7 +275,7 @@
             "image": {
               "type": "string",
               "minLength": 1,
-              "pattern": "^[^@]*(@sha256:[0-9a-f]{64})?$"
+              "pattern": "^(?:(?:(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])(?:\\.(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]))*|\\[(?:[a-fA-F0-9:]+)\\])(?::[0-9]+)?/)?[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*)*(?::[\\w][\\w.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$"
             },
             "digest": {
               "type": "string",
@@ -458,13 +458,14 @@
               "name": {
                 "type": "string",
                 "minLength": 1,
+                "maxLength": 63,
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
-                "description": "Part of the sidecar's container name and its network alias (and of a built sidecar's image tag)."
+                "description": "Part of the sidecar's container name and its network alias (and of a built sidecar's image tag); at most 63 characters, the longest DNS label."
               },
               "image": {
                 "type": "string",
                 "minLength": 1,
-                "pattern": "^[^@]*(@sha256:[0-9a-f]{64})?$"
+                "pattern": "^(?:(?:(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])(?:\\.(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]))*|\\[(?:[a-fA-F0-9:]+)\\])(?::[0-9]+)?/)?[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*)*(?::[\\w][\\w.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$"
               },
               "digest": {
                 "type": "string",
@@ -530,17 +531,12 @@
               ]
             },
             "then": {
-              "description": "A built sidecar takes no digest (its tag is its content hash), and its name is part of that tag.",
+              "description": "A built sidecar takes no digest (its tag is its content hash).",
               "propertyNames": {
                 "not": {
                   "enum": [
                     "digest"
                   ]
-                }
-              },
-              "properties": {
-                "name": {
-                  "maxLength": 100
                 }
               }
             }
@@ -706,7 +702,7 @@
       "properties": {
         "image": {
           "type": "string",
-          "pattern": "^[^@]*(@sha256:[0-9a-f]{64})?$",
+          "pattern": "^(?:(?:(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])(?:\\.(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]))*|\\[(?:[a-fA-F0-9:]+)\\])(?::[0-9]+)?/)?[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*)*(?::[\\w][\\w.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$",
           "description": "Per-state image override (reuse-if-matches): e.g. patched = a newer tag. Only for kind: image bases; a source or build base rejects it. Pin it with digest (`validate`: unpinned-state-image). Part of the content hash of an overlay build."
         },
         "digest": {
@@ -804,7 +800,7 @@
               "image": {
                 "type": "string",
                 "minLength": 1,
-                "pattern": "^[^@]*(@sha256:[0-9a-f]{64})?$"
+                "pattern": "^(?:(?:(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])(?:\\.(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]))*|\\[(?:[a-fA-F0-9:]+)\\])(?::[0-9]+)?/)?[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*)*(?::[\\w][\\w.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$"
               },
               "digest": {
                 "type": "string",

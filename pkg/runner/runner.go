@@ -109,11 +109,8 @@ func CleanupContext(parent context.Context) (context.Context, context.CancelFunc
 }
 
 // TargetAlias is the network alias of a target in one state, e.g.
-// "exposed-dotenv-file-vulnerable". It is unique per state, so with both
-// states of a template running each alias resolves to exactly one container.
-func TargetAlias(id, state string) string {
-	return strings.ReplaceAll(id, "/", "-") + "-" + state
-}
+// "exposed-dotenv-file-vulnerable"; see contract.TargetAlias.
+func TargetAlias(id, state string) string { return contract.TargetAlias(id, state) }
 
 // SidecarContainerName is the container name of a sidecar of one target state:
 // vulnsuite-<id>-<state>-<sidecar>. Each state has its own sidecars.
