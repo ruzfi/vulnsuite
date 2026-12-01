@@ -460,7 +460,7 @@
                 "minLength": 1,
                 "maxLength": 63,
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
-                "description": "Part of the sidecar's container name and its network alias (and of a built sidecar's image tag); at most 63 characters, the longest DNS label."
+                "description": "Part of the sidecar's container name and its network alias (and of a built sidecar's image tag); at most 63 characters, the longest DNS label. Must not equal (ignoring case) the target's aliases <id>, <id>-vulnerable or <id>-patched; the decoder checks this."
               },
               "image": {
                 "type": "string",

@@ -679,6 +679,16 @@ func (v *Validator) aliases(c *contract.Contract) []Finding {
 					n, len(l), l, contract.MaxDNSLabel)})
 		}
 	}
+	// A sidecar's alias is its name, on the same network as the target's
+	// aliases: Docker accepts a duplicate and DNS round-robins between the
+	// two containers (#172).
+	for _, sc := range c.Service.Sidecars {
+		if a := c.TargetAliasFor(sc.Name); a != "" {
+			out = append(out, Finding{Error, c.ID(), "sidecar-alias-collision",
+				fmt.Sprintf("sidecar %q has the same name as the target's network alias %s, so DNS round-robins between them; rename the sidecar",
+					sc.Name, a)})
+		}
+	}
 	return out
 }
 

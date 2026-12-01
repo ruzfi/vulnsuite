@@ -590,6 +590,9 @@ func (c *Contract) checkStructure(present map[string]any, sidecarKeys []map[stri
 		if seenSidecar[sc.Name] {
 			return se(loc+"/name", "sidecar %q is declared more than once", sc.Name)
 		}
+		if a := c.TargetAliasFor(sc.Name); a != "" {
+			return se(loc+"/name", sidecarAliasMsg, sc.Name, a)
+		}
 		seenSidecar[sc.Name] = true
 		if sc.Digest != "" && !digestRe.MatchString(sc.Digest) {
 			return se(loc+"/digest", "must look like sha256:<64 hex>")
@@ -769,6 +772,10 @@ const maxSidecarName = 63
 
 // sidecarNameMsg explains a bad sidecar name.
 const sidecarNameMsg = "%q must match %s and be at most %d characters: a sidecar's name is its network alias (a DNS label), part of its container name and of a built sidecar's image tag"
+
+// sidecarAliasMsg explains a sidecar named like one of the target's network
+// aliases (#172).
+const sidecarAliasMsg = "%q is the target's network alias %s on the sidecar network; Docker accepts the duplicate and DNS round-robins between target and sidecar, so rename the sidecar"
 
 // keysAt returns the i-th sidecar's key set (nil when out of range).
 func keysAt(keys []map[string]any, i int) map[string]any {

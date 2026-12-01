@@ -75,6 +75,11 @@ var decoderOnly = map[string]decoderOnlyRule{
 		match: regexp.MustCompile(`sidecar ".*" is declared more than once`),
 		files: []string{"sidecar-duplicate.yaml"},
 	},
+	"sidecar-not-target-alias": {
+		why:   "a sidecar's name must differ from <id>, <id>-vulnerable and <id>-patched: a value compared with another field",
+		match: regexp.MustCompile(`is the target's network alias`),
+		files: []string{"sidecar-name-is-id.yaml", "sidecar-name-is-state-alias.yaml"},
+	},
 	"container-port-unique": {
 		why:   "uniqueItems compares whole port objects; a container port being declared once compares one of their fields",
 		match: regexp.MustCompile(`port \d+ is declared more than once`),
