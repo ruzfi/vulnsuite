@@ -114,21 +114,34 @@ Targets run one at a time, and each state is torn down before the next.`,
 			if err != nil {
 				return err
 			}
-			cs, loadErrs, err := gatherSet(ctx, store, sel, files, all, variants, flt)
+			cs, loadErrs, err := gatherSet(ctx, store, sel, files, all, variants, flt, g.errorf)
 			if err != nil {
 				return err
 			}
+			// With -json stdout carries the results on every way out but a
+			// usage error, a failure before any target ran included: the load
+			// failures, and each selected target as failed with the reason it
+			// was not attempted (#173), as build -json reports them.
 			results := []stampResult{}
 			defer func() {
-				if g.JSON {
+				if g.JSON && !isUsage(retErr) {
 					retErr = errors.Join(retErr, g.emitJSON(results))
 				}
 			}()
+			abort := func(err error) error {
+				for _, c := range cs {
+					results = append(results, stampResult{ID: c.ID(), Path: c.SourcePath, Outcome: stampFailed,
+						Detail: "not attempted: " + err.Error(), States: []stampStateResult{}})
+				}
+				return err
+			}
 			if len(loadErrs) > 0 {
 				for _, e := range loadErrs {
 					g.errorf("ERROR %v\n", e)
+					results = append(results, stampResult{ID: loadErrID(e), Path: loadErrPath(e), Outcome: stampFailed,
+						Detail: e.Error(), States: []stampStateResult{}})
 				}
-				return fmt.Errorf("%d template(s) failed to load", len(loadErrs))
+				return abort(fmt.Errorf("%d template(s) failed to load", len(loadErrs)))
 			}
 			if len(cs) == 0 {
 				// As build: a selection that matches nothing is a failure,
@@ -147,21 +160,24 @@ Targets run one at a time, and each state is torn down before the next.`,
 			}
 			eng, err := g.Engine(ctx)
 			if err != nil {
-				return err
+				if isUsage(err) {
+					return err
+				}
+				return abort(err)
 			}
 			// Running a state replaces its container: a target the user has
 			// up would be torn down (and removed at the end). Refuse before
 			// any state runs, -dry-run included.
 			r := runner.New(eng)
 			if busy, err := runningTargets(ctx, r, cs); err != nil {
-				return fmt.Errorf("check for running targets: %w", err)
+				return abort(fmt.Errorf("check for running targets: %w", err))
 			} else if len(busy) > 0 {
-				return fmt.Errorf("%s already running; stamp would replace and remove it. stop it first:  vulnsuite stop %s",
-					strings.Join(busy, ", "), stopSelectors(busy))
+				return abort(fmt.Errorf("%s already running; stamp would replace and remove it. stop it first:  vulnsuite stop %s",
+					strings.Join(busy, ", "), stopSelectors(busy)))
 			}
 			host, err := eng.Info(ctx)
 			if err != nil {
-				return err
+				return abort(err)
 			}
 			pf := &preflighter{ctx: ctx, g: g, eng: eng, host: host, noPull: noPull}
 			opts := runner.Options{Verify: true, AllowHostAccess: allowHostAccess, ReadyTimeout: readyTimeoutD,

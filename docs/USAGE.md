@@ -44,6 +44,9 @@ vulnsuite version                                                version and tem
 `vulnsuite help <command>` prints every flag of a command.
 
 `-json` on any command gives machine-readable output (progress goes to stderr).
+A usage error (exit 2: a bad flag or flag combination, a bad `$VULNSUITE_ENGINE`)
+prints nothing on stdout, with `-json` too, on every command; the message goes
+to stderr.
 `-engine sdk|api` (or `$VULNSUITE_ENGINE`) picks the daemon client: the Moby
 SDK by default, or the built-in API client. Both follow the docker CLI's
 context (`DOCKER_CONTEXT`, else `currentContext` in `~/.docker/config.json`)
@@ -55,6 +58,10 @@ for a command that talks to the daemon: `-version`, `help`, `list`, `info`,
 `validate` and `update-templates` still work. Connecting to the daemon (and the
 TLS handshake) gives up after 30 seconds on either client, and so does the first
 request when the daemon accepts the connection but never answers.
+An `ssh://` daemon (`-docker-host`, `DOCKER_HOST` or the docker context) is not
+supported and is refused with that message; forward the remote socket instead
+(`ssh -nNT -L /tmp/docker.sock:/var/run/docker.sock user@host`, then
+`-docker-host unix:///tmp/docker.sock`).
 `vulnsuite -json -version` prints the same object as `vulnsuite -json version`;
 `-version` takes no arguments (`vulnsuite -version extra` is exit 2).
 A selector is a folder (`web-servers`), a contract file, or a template id (a
@@ -157,11 +164,13 @@ vulnsuite list -since 2023-01-01                # disclosed on or after a date
   cache that holds no CVE ids is ignored with a warning, and a failed cache
   write after `-refresh-kev` is reported. `list`
   prints the source and its age (`kev_source` in `-json`) and warns when the
-  data is more than 30 days old. Offline with neither present, KEV shows as `?`
+  data is more than 30 days old; `run`, `build` and `stamp` print the same
+  warning when `-kev`/`-no-kev` filter on stale data. Offline with neither present, KEV shows as `?`
   and `-kev`/`-no-kev` are unavailable. On `run`, `build` and `stamp` (and in
   a `-f` / suite filter line) `-refresh-kev` needs `-kev` or `-no-kev`: the
   catalog is only read to filter, so on its own it is a usage error; `list
-  -refresh-kev` refreshes the cache and fills the KEV column.
+  -refresh-kev` refreshes the cache and fills the KEV column, and `list
+  suite:<name>` accepts a suite whose filter line is `-refresh-kev` alone.
 - `-year` / `-since`: from `metadata.disclosed`, falling back to the CVE-id
   year.
 
@@ -264,7 +273,12 @@ vulnsuite build -all -push -registry ghcr.io/you/vulnsuite
 ```
 
 `-registry` without `-push` is a usage error (it would do nothing), as is
-`-j` below 1, and a state named twice in `-state` is built once.
+`-j` below 1, and a state named twice in `-state` is built once. `-registry`
+must make a valid image reference with `/<id>:<tag>` appended (a host and/or
+lower-case repository path such as `ghcr.io/you/vulnsuite` or
+`localhost:5000/vs`, no tag or digest), and `-platform` (on `build` and `run`)
+must be `os/arch[/variant]`: both are checked before anything is built, as
+usage errors. `-j` above the number of jobs runs one worker per job.
 
 A sidecar with a `build` (see [CONTRACT.md](CONTRACT.md#built-sidecars)) is
 built together with each state that runs it, as
@@ -282,10 +296,15 @@ self-contained: `docker run ghcr.io/you/vulnsuite/<id>:vulnerable` is the
 vulnerable target, no vulnsuite needed.
 
 `vulnsuite images` lists, and `images -rm` removes, every local `vulnsuite/…`
-tag plus every tag of an image carrying the `dev.vulnsuite.id` label, so the
-`<registry>/…` tags `-push` adds to built images and built sidecars go with
-them. A prebuilt (image-kind) state is the upstream image itself, unlabelled:
-its `-push` tags are left alone, like the upstream tag.
+tag plus the `<registry>/…` tags `-push` adds to built images and built
+sidecars: a tag shaped `<registry>/<id>:<state>[-<hash>]` (or
+`<registry>/<id>:sidecar-<name>[-<hash>]`) whose image carries the matching
+`dev.vulnsuite.id`, `.state` (or `.sidecar`) and `.hash` labels, while the local
+`vulnsuite/<id>:<state>-<hash>` tag it was pushed from is still there. Labels
+are inherited through `FROM`, so an image you build `FROM` a vulnsuite image
+carries them too: under its own name it is never listed or removed. A prebuilt
+(image-kind) state is the upstream image itself, and is left alone with its
+`-push` tags, even when the upstream is a published vulnsuite image.
 
 Push credentials come from `~/.docker/config.json` (its credential helpers,
 or its `auths` entries in any form the docker CLI writes: `auth`, separate
@@ -378,8 +397,12 @@ still exiting non-zero. With the daemon unreachable, `ps -json` and `images -jso
 -runnable` prints `[]`, `build -json` prints its array (with `-summary`, its
 document) holding the load failures and every job as not attempted (an
 `error` in the array, `aborted` under `skipped` with `-summary`),
-`stop -json` prints `{"removed": [], "network_removed": false}` and `host
--json` prints `{"error": "..."}`, all exiting 1. In `build`,
+`stop -json` prints `{"removed": [], "network_removed": false}`, `host
+-json` prints `{"error": "..."}` and `stamp -json` prints every selected
+target as `failed` with the reason it was not attempted, all exiting 1.
+`stamp -json` likewise reports templates that fail to load, and a refusal
+because a target is already running, as `failed` entries. A usage error
+prints nothing on stdout on any command. In `build`,
 jobs an interrupt stopped before they started are counted (`N ok, M failed, K
 cancelled before starting`); in the bare `-json` array they appear with an
 `error`.
@@ -431,7 +454,8 @@ is a usage error (exit 2) instead of a run that silently keeps its egress.
 `stop -prune-net` also removes `vulnsuite-net` (or `-network NAME`), which only
 makes sense when stopping everything; with a selector it is a usage error.
 `stop` removes targets on every network, so `-network` without `-prune-net`
-is a usage error too. Only a network vulnsuite created (labelled
+is a usage error too, and so is `-variants` without a selector (it only
+expands a group a selector names). Only a network vulnsuite created (labelled
 `dev.vulnsuite.managed`) is removed: `stop -prune-net -network some-other-net`
 leaves a network someone else made alone and says so, without failing the stop.
 A network that does not exist (a mistyped `-network`, say) is not reported as

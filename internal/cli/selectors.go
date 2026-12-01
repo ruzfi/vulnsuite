@@ -29,6 +29,18 @@ type resolver struct {
 	selectors    []selector
 	filterSets   []filters
 	visitedSuite map[string]bool
+	opts         selectOpts
+}
+
+// selectOpts tunes resolveTargets for the command resolving the selection.
+type selectOpts struct {
+	// listing is set by list, which reads the KEV catalog to fill its column
+	// whatever the filters: a filter line of a suite it lists that holds
+	// -refresh-kev alone is then not a usage error (#173).
+	listing bool
+	// warn, when set, receives the stale-KEV warning when a filter reads
+	// the catalog, as list prints it (#173).
+	warn func(format string, args ...any)
 }
 
 // selector is one selector to resolve, with where it came from: "" for the
@@ -109,7 +121,7 @@ func (r *resolver) addFile(path string) error {
 		origin := fmt.Sprintf("%s:%d", path, l.line)
 		if l.args != nil {
 			f, err := parseFilterLine(l.args)
-			if err == nil {
+			if err == nil && !r.opts.listing {
 				err = f.checkRefreshKEV()
 			}
 			if err == nil {
@@ -190,13 +202,20 @@ func parseFilterLine(tokens []string) (filters, error) {
 // (#36); `list <filter>` selects the same set. A template that fails to load
 // while filtering is included, so its load error surfaces to the caller.
 func resolveTargets(ctx context.Context, store *loader.Store, sel, files []string, all, variants bool, cliFilters filters) ([]string, error) {
-	if err := cliFilters.checkRefreshKEV(); err != nil {
-		return nil, err
+	return resolveTargetsWith(ctx, store, sel, files, all, variants, cliFilters, selectOpts{})
+}
+
+// resolveTargetsWith is resolveTargets with opts.
+func resolveTargetsWith(ctx context.Context, store *loader.Store, sel, files []string, all, variants bool, cliFilters filters, opts selectOpts) ([]string, error) {
+	if !opts.listing {
+		if err := cliFilters.checkRefreshKEV(); err != nil {
+			return nil, err
+		}
 	}
 	if !all && len(sel) == 0 && len(files) == 0 && !cliFilters.active() {
 		return nil, usageError{"pass -t <selector>, -f <file>, a filter (e.g. -class misconfig), or -all"}
 	}
-	r := &resolver{store: store, variants: variants, visitedSuite: map[string]bool{}}
+	r := &resolver{store: store, variants: variants, visitedSuite: map[string]bool{}, opts: opts}
 	if cliFilters.active() {
 		if err := cliFilters.validate(); err != nil {
 			return nil, err
@@ -248,7 +267,7 @@ func resolveTargets(ctx context.Context, store *loader.Store, sel, files []strin
 			need = need || f.needsKEV()
 			refresh = refresh || f.refreshKEV
 		}
-		kevSet, kevKnown, err := resolveKEVFor(ctx, store, need, refresh)
+		kevSet, kevKnown, err := resolveKEVFor(ctx, store, need, refresh, opts.warn)
 		if err != nil {
 			return nil, err
 		}
@@ -288,8 +307,12 @@ func resolveTargets(ctx context.Context, store *loader.Store, sel, files []strin
 // as failing to load: run and build report it up front instead of failing
 // halfway through, or verifying a state with a probe that cannot work. An
 // unpinned base is allowed, as it is while authoring.
-func gatherSet(ctx context.Context, store *loader.Store, sel, files []string, all, variants bool, cliFilters filters) ([]*contract.Contract, []error, error) {
-	paths, err := resolveTargets(ctx, store, sel, files, all, variants, cliFilters)
+//
+// warn receives the stale-KEV warning when a -kev/-no-kev filter reads the
+// catalog (nil: none).
+func gatherSet(ctx context.Context, store *loader.Store, sel, files []string, all, variants bool, cliFilters filters,
+	warn func(format string, args ...any)) ([]*contract.Contract, []error, error) {
+	paths, err := resolveTargetsWith(ctx, store, sel, files, all, variants, cliFilters, selectOpts{warn: warn})
 	if err != nil {
 		return nil, nil, err
 	}

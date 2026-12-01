@@ -209,7 +209,7 @@ func (f *seqFix) assertThawed() {
 
 // isStepKill reports whether cmd (or an exec call) is killStep's.
 func isStepKill(cmd string) bool {
-	return strings.Contains(cmd, `read -r p g < '/tmp/.vulnsuite-step-`)
+	return strings.Contains(cmd, `f='/tmp/.vulnsuite-step-`) && strings.Contains(cmd, `read -r p g < "$f"`)
 }
 
 func execStep(container, run string) contract.SequenceStep {

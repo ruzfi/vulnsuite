@@ -502,6 +502,10 @@ func bakeEnv(mc *buildContext, dockerfile string, env map[string]string) error {
 	if len(env) == 0 {
 		return nil
 	}
+	// The cleaned name, as readFile and addOverlays use, so "./Dockerfile"
+	// replaces the context's "Dockerfile" instead of adding a second tar
+	// entry for it (#172). A ".." stays and is refused by readFile.
+	dockerfile = path.Clean(filepath.ToSlash(dockerfile))
 	f, ok, err := mc.readFile(dockerfile)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", dockerfile, err)
@@ -537,8 +541,20 @@ func (b *Builder) checkoutSource(ctx context.Context, repo, commit, dst string) 
 	if out, err := b.git(ctx, "", 10*time.Minute, clone...); err != nil {
 		return fmt.Errorf("clone %s: %s", repo, tail(out))
 	}
-	checkout := append(append([]string{}, lfOnly...), "checkout", "--quiet", commit)
-	if out, err := b.git(ctx, dst, 2*time.Minute, checkout...); err != nil {
+	return b.checkoutCommit(ctx, dst, commit)
+}
+
+// checkoutCommit checks out commit in the clone at dir. The commit is
+// template input: the contract rejects one that is not a commit id or ref
+// name, and "--end-of-options" (git 2.24+) makes git read it as a revision
+// whatever it looks like, never as an option such as --pathspec-from-file
+// (which would copy a host file into the error output).
+func (b *Builder) checkoutCommit(ctx context.Context, dir, commit string) error {
+	if commit == "" || strings.HasPrefix(commit, "-") {
+		return fmt.Errorf("checkout: base.commit %q is not a commit id or ref name", commit)
+	}
+	checkout := append(append([]string{}, lfOnly...), "checkout", "--quiet", "--end-of-options", commit)
+	if out, err := b.git(ctx, dir, 2*time.Minute, checkout...); err != nil {
 		return fmt.Errorf("checkout %s: %s", commit, tail(out))
 	}
 	return nil
@@ -599,7 +615,13 @@ func patchFallbackArgs(dir, patch string) []string {
 	if abs, err := filepath.Abs(patch); err == nil {
 		patch = abs
 	}
-	return []string{"-p1", "--forward", "--batch", "--directory=" + dir, "--input=" + patch, "--"}
+	// --no-backup-if-mismatch: a hunk applied with fuzz or offset would
+	// otherwise leave <file>.orig next to the file, and the copy it patches
+	// becomes the build context (#172). --reject-file=- discards rejected
+	// hunks instead of writing <file>.rej there (the build fails then
+	// anyway). Both are GNU patch options, the only patch this runs.
+	return []string{"-p1", "--forward", "--batch", "--no-backup-if-mismatch", "--reject-file=-",
+		"--directory=" + dir, "--input=" + patch, "--"}
 }
 
 // isGNUPatch reports whether the patch on PATH is GNU patch.
@@ -832,8 +854,45 @@ var gitHardening = []string{
 	"GIT_PROTOCOL_FROM_USER=0",
 }
 
+// gitTransportVars are the only GIT_* variables a source clone and checkout
+// inherit (#172): they choose how git reaches the remote (ssh command, CA
+// bundle, proxy command) and cannot point git at another repository, index or
+// work tree. Everything else is dropped: GIT_DIR, GIT_WORK_TREE,
+// GIT_INDEX_FILE, GIT_OBJECT_DIRECTORY, ... (exported by a git hook, `git
+// bisect run` or a script) would make the checkout rewrite the caller's own
+// repository, and GIT_CONFIG_* / GIT_CONFIG_PARAMETERS can set any config
+// (core.worktree, hooks). GIT_SSL_NO_VERIFY is not kept either: disabling TLS
+// verification must be a deliberate http.sslVerify in the user's gitconfig,
+// which is still read, as are its http.proxy, core.sshCommand and
+// http.sslCAInfo. The http_proxy/https_proxy/no_proxy variables are not
+// GIT_* and pass unchanged.
+var gitTransportVars = map[string]bool{
+	"GIT_SSH":              true,
+	"GIT_SSH_COMMAND":      true,
+	"GIT_SSH_VARIANT":      true,
+	"GIT_SSL_CAINFO":       true,
+	"GIT_SSL_CAPATH":       true,
+	"GIT_PROXY_COMMAND":    true,
+	"GIT_PROXY_SSL_CAINFO": true,
+}
+
+// sourceGitEnv is the inherited environment of a source clone or checkout:
+// the caller's, without GIT_* variables other than gitTransportVars.
+func sourceGitEnv(env []string) []string {
+	out := withoutGitVars(env)
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		if gitTransportVars[strings.ToUpper(k)] {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+// gitEnv runs git for a source checkout: sourceGitEnv plus gitHardening, then
+// env.
 func (b *Builder) gitEnv(ctx context.Context, dir string, timeout time.Duration, env []string, args ...string) (string, error) {
-	full := append(append(os.Environ(), gitHardening...), env...)
+	full := append(append(sourceGitEnv(os.Environ()), gitHardening...), env...)
 	return b.runGit(ctx, dir, timeout, full, args...)
 }
 
@@ -1043,6 +1102,43 @@ func (b *Builder) Publish(ctx context.Context, c *contract.Contract, state, regi
 		pushed = append(pushed, ref)
 	}
 	return pushed, nil
+}
+
+// PublishedFrom reports whether ref has the shape of a tag Publish or
+// PublishSidecar adds to an image with labels: <registry>/<id>:<tag>, with
+// <id> the image's LabelID and <tag> its LabelState (or sidecar-<LabelSidecar>
+// for a built sidecar), alone or followed by -<LabelHash>. local is the local
+// tag such an image is built as (vulnsuite/<id>:<tag>-<hash>), which a push
+// tag shares its image with.
+//
+// Labels are inherited through FROM, so an image derived from a vulnsuite
+// image, and an upstream vulnsuite image a prebuilt state runs, carry them
+// too: the shape check keeps a derived image's own tags out, and a caller
+// keeps an upstream image out by requiring local to be present.
+func PublishedFrom(ref string, labels map[string]string) (local string, ok bool) {
+	id, hash := labels[LabelID], labels[LabelHash]
+	if id == "" || hash == "" || strings.Contains(ref, "@") {
+		return "", false
+	}
+	base := labels[LabelState]
+	if sc := labels[LabelSidecar]; sc != "" {
+		base = contract.SidecarTagPrefix + sc
+	} else if base == "" || strings.HasPrefix(base, contract.SidecarTagPrefix) {
+		return "", false
+	}
+	slash := strings.LastIndex(ref, "/")
+	colon := strings.LastIndex(ref, ":")
+	if slash <= 0 || colon < slash {
+		return "", false
+	}
+	repo, tag := ref[:colon], ref[colon+1:]
+	if repo[slash+1:] != id {
+		return "", false
+	}
+	if tag != base && tag != base+"-"+hash {
+		return "", false
+	}
+	return contract.ImageRepoPrefix + "/" + id + ":" + base + "-" + hash, true
 }
 
 // PublishSidecar pushes a built sidecar's image like Publish pushes a

@@ -181,6 +181,23 @@ func TestAliasLabelTooLong(t *testing.T) {
 	}
 }
 
+// A sidecar named like a target alias shares its DNS name (#172). The decoder
+// rejects one; the validator flags a contract built or changed in code too.
+func TestSidecarAliasCollision(t *testing.T) {
+	v := &Validator{}
+	doc := strings.Replace(base, "healthcheck:", "sidecars: [ { name: db, image: redis:7 } ], healthcheck:", 1)
+	if _, bad := rules(v.Check(parse(t, doc)))["sidecar-alias-collision"]; bad {
+		t.Fatal("sidecar db does not collide with lint-demo")
+	}
+	for _, name := range []string{"lint-demo", "lint-demo-vulnerable", "LINT-DEMO-patched"} {
+		c := parse(t, doc)
+		c.Service.Sidecars[0].Name = name
+		if rules(v.Check(c))["sidecar-alias-collision"] != Error {
+			t.Errorf("sidecar %q: sidecar-alias-collision error expected", name)
+		}
+	}
+}
+
 func TestRequiresRules(t *testing.T) {
 	v := &Validator{}
 	doc := strings.Replace(base, "service: { ports: [ { container: 80, protocol: http } ], healthcheck: { tcp: { port: 80 }, timeout: 10s } }",

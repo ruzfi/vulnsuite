@@ -1281,6 +1281,30 @@ func TargetAlias(id, state string) string {
 	return strings.ReplaceAll(id, "/", "-") + "-" + state
 }
 
+// TargetAliases are the network aliases a run gives the target on the sidecar
+// network: the bare id (how sidecars reach it) and <id>-<state> for every
+// state name, declared or not, so a sidecar name stays clear of a state added
+// later.
+func TargetAliases(id string) []string {
+	out := []string{id}
+	for _, s := range StateNames {
+		out = append(out, TargetAlias(id, s))
+	}
+	return out
+}
+
+// TargetAliasFor returns the target alias a sidecar named name would collide
+// with, or "" if none. DNS names compare case-insensitively, so "Demo" is
+// "demo" (#172).
+func (c *Contract) TargetAliasFor(name string) string {
+	for _, a := range TargetAliases(c.ID()) {
+		if strings.EqualFold(name, a) {
+			return a
+		}
+	}
+	return ""
+}
+
 // MaxDNSLabel is the longest label of a DNS name (RFC 1035). A network alias
 // with a longer label (between dots) cannot be resolved.
 const MaxDNSLabel = 63

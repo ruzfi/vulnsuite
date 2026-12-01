@@ -135,6 +135,12 @@ func TestPatchFallbackArgs(t *testing.T) {
 	if strings.Contains(strings.Join(args, " "), "no-absolute-filenames") {
 		t.Fatalf("args carry a non-GNU-patch option: %v", args)
 	}
+	// #172: no .orig backup after a fuzzy apply, no .rej after a failed one.
+	for _, want := range []string{"--no-backup-if-mismatch", "--reject-file=-"} {
+		if !strings.Contains(strings.Join(args, " "), want) {
+			t.Errorf("args lack %s: %v", want, args)
+		}
+	}
 	if args[len(args)-1] != "--" {
 		t.Fatalf("args must end the options with --: %v", args)
 	}
@@ -169,6 +175,37 @@ func TestApplyPatchGNUFallbackAppliesWithFuzz(t *testing.T) {
 	if got := readString(t, filepath.Join(dir, "app.txt")); got != "CHANGED\nl2\nl3\npatched\nl5\nl6\n" {
 		t.Fatalf("app.txt = %q", got)
 	}
+	// #172: a fuzzy apply leaves no app.txt.orig in the context copy.
+	noBackups(t, dir)
+}
+
+// noBackups fails if dir holds a patch backup or reject file.
+func noBackups(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".orig") || strings.HasSuffix(e.Name(), ".rej") {
+			t.Errorf("patch left %s in the context", e.Name())
+		}
+	}
+}
+
+// #172: a GNU patch fallback that fails leaves no .rej file either.
+func TestApplyPatchGNUFallbackFailureNoReject(t *testing.T) {
+	needGit(t)
+	if !isGNUPatch(context.Background()) {
+		t.Skip("GNU patch not on PATH")
+	}
+	dir := filepath.Join(t.TempDir(), "ctx")
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, "app.txt"), []byte("a\nb\nc\nd\ne\nf\ng\n"), 0o644)
+	if err := (&Builder{}).applyPatch(context.Background(), dir, writePatch(t, fuzzPatch)); err == nil {
+		t.Fatal("want an error for a patch that does not apply")
+	}
+	noBackups(t, dir)
 }
 
 // Without GNU patch (BSD patch on macOS), the same patch fails closed.
@@ -330,5 +367,97 @@ func TestCopyTreeThenPatchSkipsDotGit(t *testing.T) {
 	}
 	if got := readString(t, filepath.Join(dst, "app.txt")); got != "patched\n" {
 		t.Fatalf("app.txt = %q, want patched", got)
+	}
+}
+
+// #172: only transport GIT_* variables reach a source clone and checkout.
+func TestSourceGitEnv(t *testing.T) {
+	env := []string{"PATH=/bin", "HTTPS_PROXY=http://proxy:3128", "GIT_DIR=/x/.git", "GIT_WORK_TREE=/x",
+		"GIT_INDEX_FILE=/x/i", "GIT_CONFIG_PARAMETERS='core.hooksPath'='/h'", "GIT_CONFIG_COUNT=1",
+		"GIT_SSL_NO_VERIFY=1", "GIT_SSH_COMMAND=ssh -i k", "GIT_SSL_CAINFO=/ca.pem"}
+	got := strings.Join(sourceGitEnv(env), "\n")
+	for _, keep := range []string{"PATH=/bin", "HTTPS_PROXY=", "GIT_SSH_COMMAND=", "GIT_SSL_CAINFO="} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("%s dropped: %q", keep, got)
+		}
+	}
+	for _, drop := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_", "GIT_SSL_NO_VERIFY"} {
+		if strings.Contains(got, drop) {
+			t.Errorf("%s kept: %q", drop, got)
+		}
+	}
+}
+
+// gitIn runs the real git in dir with no inherited GIT_* variable and a fixed
+// identity, for test setup that must not see the test's own GIT_DIR.
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = append(withoutGitVars(os.Environ()), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// #172: with GIT_DIR exported by the caller (a git hook, `git bisect run`),
+// the checkout used to run against the caller's repository, detaching its
+// HEAD and rewriting its index and work tree. checkoutSource must check out
+// in dst and leave that repository alone. The clone source is a local
+// repository, which gitHardening's GIT_ALLOW_PROTOCOL refuses; a wrapper
+// allows the file protocol and otherwise runs the real git with the
+// environment it was given.
+func TestCheckoutSourceIgnoresCallerGitDir(t *testing.T) {
+	needGit(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script git wrapper")
+	}
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := t.TempDir()
+	gitIn(t, upstream, "init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(upstream, "app.txt"), []byte("v1\n"), 0o644)
+	gitIn(t, upstream, "add", "app.txt")
+	gitIn(t, upstream, "commit", "-q", "-m", "v1")
+	c1 := gitIn(t, upstream, "rev-parse", "HEAD")
+	os.WriteFile(filepath.Join(upstream, "app.txt"), []byte("v2\n"), 0o644)
+	gitIn(t, upstream, "commit", "-q", "-am", "v2")
+
+	// The caller's own repository, which has the commit too (the worst case:
+	// the checkout succeeded silently against it).
+	mine := filepath.Join(t.TempDir(), "mine")
+	gitIn(t, filepath.Dir(mine), "clone", "-q", upstream, mine)
+	head := gitIn(t, mine, "rev-parse", "HEAD")
+
+	bin := t.TempDir()
+	wrapper := "#!/bin/sh\nGIT_ALLOW_PROTOCOL=file exec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_DIR", filepath.Join(mine, ".git"))
+
+	dst := filepath.Join(t.TempDir(), "src")
+	b := &Builder{Git: filepath.Join(bin, "git")}
+	if err := b.checkoutSource(context.Background(), upstream, c1, dst); err != nil {
+		t.Fatal(err)
+	}
+	if got := readString(t, filepath.Join(dst, "app.txt")); got != "v1\n" {
+		t.Errorf("dst/app.txt = %q, want v1", got)
+	}
+	if got := gitIn(t, mine, "symbolic-ref", "HEAD"); got != "refs/heads/main" {
+		t.Errorf("caller's HEAD = %q, want refs/heads/main", got)
+	}
+	if got := gitIn(t, mine, "rev-parse", "HEAD"); got != head {
+		t.Errorf("caller's HEAD moved to %s", got)
+	}
+	if got := gitIn(t, mine, "status", "--porcelain"); got != "" {
+		t.Errorf("caller's repository changed:\n%s", got)
+	}
+	if got := readString(t, filepath.Join(mine, "app.txt")); got != "v2\n" {
+		t.Errorf("caller's app.txt = %q, want v2", got)
 	}
 }

@@ -121,6 +121,12 @@ type ImageListOptions struct {
 	// Label keeps only images that carry this label key, with any value
 	// (the daemon's label=<key> filter).
 	Label string
+	// Keep, when set, is a further condition on each tag that passes the
+	// others, given its image's labels (all of them, not only Label). It is
+	// how a caller selects tags by their shape against the image's labels,
+	// which ImageList does not return. Engines call it through Match, so it
+	// must not call back into the engine.
+	Keep func(tag string, labels map[string]string) bool
 }
 
 // Match reports whether a tag of an image with labels passes opts. Engines
@@ -133,6 +139,9 @@ func (o ImageListOptions) Match(tag string, labels map[string]string) bool {
 		if _, ok := labels[o.Label]; !ok {
 			return false
 		}
+	}
+	if o.Keep != nil && !o.Keep(tag, labels) {
+		return false
 	}
 	return true
 }

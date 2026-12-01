@@ -354,3 +354,37 @@ func TestContextPerm(t *testing.T) {
 		}
 	}
 }
+
+// #172: dockerfile: ./Dockerfile used to be stored uncleaned, so the tar held
+// both the tree's Dockerfile and a generated ./Dockerfile (the daemon took the
+// last). The baked one now replaces the tree's under one name.
+func TestBakeEnvDotSlashDockerfileOneEntry(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "Dockerfile", "FROM scratch\n")
+	bc := newBuildContext(root)
+	if err := bakeEnv(bc, "./Dockerfile", map[string]string{"A": "b"}); err != nil {
+		t.Fatal(err)
+	}
+	s := bc.stream("./Dockerfile")
+	defer s.Close()
+	tr := tar.NewReader(s)
+	var names []string
+	var body string
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasSuffix(h.Name, "Dockerfile") {
+			names = append(names, h.Name)
+			b, _ := io.ReadAll(tr)
+			body = string(b)
+		}
+	}
+	if len(names) != 1 || names[0] != "Dockerfile" || body != "FROM scratch\nENV A=b\n" {
+		t.Fatalf("Dockerfile entries %q, body %q", names, body)
+	}
+}

@@ -110,12 +110,27 @@ base: { kind: build, context: src, dockerfile: Dockerfile, build_args: {} }
   `docker manifest inspect <image> -v | grep -m1 digest` or `docker buildx imagetools inspect <image>`.
 - `source` pins `commit` to a full 40-character (or 64-character SHA-256)
   commit id; a branch or tag is unpinned, an abbreviated id a `short-commit`
-  warning. The state's `patch` is applied on top. The repository is cloned
+  warning. Whatever its form, `commit` is rejected when the contract is
+  parsed unless it is a commit id or a branch or tag name made of letters,
+  digits, `_ @ + - .` and `/`, not starting with `-` or `.`, with no empty
+  `/` component, `..`, whitespace, control characters or revision syntax
+  (`~ ^ : ? * [ \ {`, so not `HEAD~1` or `v1^{}`). `repo` may not start with
+  `-` or contain whitespace or control characters, and must be an https,
+  http, git or ssh URL or `user@host:path` when the base is built. The
+  commit is checked out with `git checkout --end-of-options`, so git reads
+  it only as a revision (git 2.24 or later is required). The state's `patch`
+  is applied on top. The repository is cloned
   and checked out with LF line endings on every host (`core.autocrlf=false`,
   `core.eol=lf`), so a Windows git configured for CRLF does not rewrite its
-  scripts. A patch is applied with `git apply`, which allows no fuzz; when
+  scripts. The clone and checkout ignore the caller's `GIT_*` variables
+  (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_CONFIG_*`, ..., which a git hook or
+  `git bisect run` may export) except the transport ones `GIT_SSH`,
+  `GIT_SSH_COMMAND`, `GIT_SSH_VARIANT`, `GIT_SSL_CAINFO`, `GIT_SSL_CAPATH`,
+  `GIT_PROXY_COMMAND` and `GIT_PROXY_SSL_CAINFO`; the user's gitconfig and
+  the `http(s)_proxy` variables still apply. A patch is applied with `git apply`, which allows no fuzz; when
   that fails and GNU patch is on `PATH`, it is retried with GNU patch, which
-  applies with fuzz and refuses absolute paths, `..` and writes through a
+  applies with fuzz (leaving no `.orig` or `.rej` file in the build context)
+  and refuses absolute paths, `..` and writes through a
   symbolic link (patch files with absolute or `..` targets are rejected
   before either runs: the `---`/`+++`, `diff --git`, `rename from`/`to` and
   `copy from`/`to` headers are read, git's quoted form `"a/\056\056/x"`
@@ -141,7 +156,7 @@ base: { kind: build, context: src, dockerfile: Dockerfile, build_args: {} }
 | `command` | string or list; overrides the image command |
 | `environment` | map; merged with the state's environment (state wins). Names must match `^[A-Za-z_][A-Za-z0-9_.-]*$` (also for a sidecar's `environment`); values may contain newlines |
 | `healthcheck` | `{ http: { path, status }, timeout: 60s }` or `{ tcp: { port }, timeout }` (not both: an `http` check uses the primary port); `timeout` is `<n>s|m|h`, greater than 0 and at most `24h` (default 60s). When the target cannot be reached from the machine running vulnsuite, it is checked from inside the target: the port must be listening, and an `http` check uses `curl` if the image has it |
-| `sidecars` | helper containers `{ name, image, digest, command, environment }` (names unique, matching `^[A-Za-z0-9][A-Za-z0-9_.-]*$` and at most 63 characters: a name is part of the sidecar's container name and its network alias, a DNS label) started with each target state on a private network shared only with that state's target, reachable there by `name` in every exposure mode; each state gets its own sidecars (`command` sets the container command, e.g. a `server ...` arg list for a clustered node). Instead of `image`/`digest` a sidecar may have a `build: { context, dockerfile, build_args }` to run an image built from the template, e.g. a driver or fake-DNS sidecar that runs the template's own scripts: exactly one of `image` and `build` is set, and a `build` takes no `digest`. See **Built sidecars** below |
+| `sidecars` | helper containers `{ name, image, digest, command, environment }` (names unique, matching `^[A-Za-z0-9][A-Za-z0-9_.-]*$` and at most 63 characters: a name is part of the sidecar's container name and its network alias, a DNS label; a name may not equal, ignoring case, one of the target's aliases on that network, `<id>`, `<id>-vulnerable` or `<id>-patched`) started with each target state on a private network shared only with that state's target, reachable there by `name` in every exposure mode; each state gets its own sidecars (`command` sets the container command, e.g. a `server ...` arg list for a clustered node). Instead of `image`/`digest` a sidecar may have a `build: { context, dockerfile, build_args }` to run an image built from the template, e.g. a driver or fake-DNS sidecar that runs the template's own scripts: exactly one of `image` and `build` is set, and a `build` takes no `digest`. See **Built sidecars** below |
 | `user` | run-as `uid` or `uid:gid` |
 | `cap_add` / `cap_drop` | Linux capabilities, e.g. `cap_drop: [ALL]` then `cap_add: [CAP_NET_BIND_SERVICE]` |
 | `sanitizer` | `{ log_dir: /var/log/asan }`: the directory a sanitizer-instrumented target writes its reports to, read by a `sequence`'s `expect_sanitizer` steps. An absolute, canonical plain path (the characters of `overlay[].dest`, no `..`, `.`, `//` or trailing `/`, not `/`). Point the runtime at it yourself (`ASAN_OPTIONS=...:log_path=/var/log/asan/asan`) and create it writable by every user in the image. Not part of the image hash |
@@ -357,7 +372,9 @@ there is no proxy, so such a connection means something listens (a
 tcpwrapped service counts as open). A server that greets the client, or one
 that waits for the client to speak first, counts as open. A `tcp` probe with
 neither `send` nor `banner_matches` does not wait for a banner: once the port
-counts as open it passes, after at most 300ms.
+counts as open it passes, after at most 300ms. In host mode that 300ms
+watch is never cut short by a smaller probe `timeout`, so a probe with
+`timeout: 0.05` still tells the proxy from a listener.
 
 The `net` probe runs an ordered send/expect dialogue over a single TCP connection (optionally TLS), for multi-step protocols -- FTP SITE commands, SMTP, line protocols -- that a one-shot `tcp` probe cannot express. Each step optionally sends bytes, then reads the response and asserts `expect` (regex must match) and/or `expect_absent`. A response is read across TCP segments: reading stops once `expect` matches, after `read` bytes (1-65536, default 4096; to send without reading a response, write `no_read: true` rather than `read: 0`), when the server closes, after 500ms without more data, or at the probe timeout. So a multi-line reply (`220-Welcome` then `220 ready`) is judged whole and none of it leaks into the next step. A `tcp` probe reads its banner the same way, up to `banner_matches`. The connection is TLS when `tls: true` is set or when the probed port is declared `protocol: https` (the primary port when `port` is left out); a dialogue with any other port, e.g. SMTP on 25 of an https target, stays plain.
 
@@ -451,7 +468,7 @@ attempt `timeout`:
 
 | Step | At run time |
 | --- | --- |
-| `exec` | in the target, or in the sidecar `container` of the same state. Default `expect_exit` 0 and `timeout` 30 s, as for an `exec` probe. A step that fails while still running (its timeout, the attempt timeout, the freeze cap) is killed with its whole process tree, so a pipeline or background job cannot finish during the next attempt: in its own process group when the image has `setsid`, otherwise by walking `/proc` |
+| `exec` | in the target, or in the sidecar `container` of the same state. Default `expect_exit` 0 and `timeout` 30 s, as for an `exec` probe. A step that fails while still running (its timeout, the attempt timeout, the freeze cap) is killed with its whole process tree, so a pipeline or background job cannot finish during the next attempt: in its own process group when the image has `setsid`, otherwise by walking `/proc`. The step still runs in the foreground of `sh -c`, with the same output, exit code and signal dispositions as a plain `sh -c` (SIGINT and SIGQUIT are not ignored, so a daemon it starts can be stopped with them); its PID is kept in `/tmp`, or in `/dev/shm` when `/tmp` is not writable, and when neither is the kill is skipped without anything added to the output. Seeds and `exec` probes run the same way |
 | `freeze` / `resume` | `docker pause` / `unpause` of the target container, never a sidecar |
 | `sleep` | waits, cut short by the attempt timeout |
 | `http`, `tcp`, `net` | against the same address the other probes use. When this machine cannot reach the target (internal mode on Docker Desktop, macvlan, a remote daemon's loopback) the step cannot run and the attempt is not reached, with the same explanation as skipped network probes |
@@ -485,7 +502,10 @@ sequence: 1/2 hits (min 1): #1 not reached: driver: exec "/trigger.py setup" -> 
 
 `-json` carries the same per attempt in the probe's `attempts` (`attempt`,
 `outcome` = `hit`, `pass`, `not_reached` or `fail`, `detail`, `restarted`,
-`elapsed`).
+`seeds`, `elapsed`). `seeds` lists the seed steps rerun after a restart
+before that attempt, in the same form as the run's own `seeds`; those rerun
+after the restart that follows the last attempt are in the probe's
+`restart_seeds`.
 
 The core guarantees:
 
@@ -503,7 +523,7 @@ The core guarantees:
   as for the first start) and its `seed` steps run again before the next
   attempt; the attempt shows `(target restarted)`. A seed step that fails
   after a restart is noted in the attempt's detail (`seed step "..." failed
-  after the restart`) but does not stop the sequence: a seed that is not
+  after the restart`) and in its `-json` `seeds` but does not stop the sequence: a seed that is not
   idempotent may fail on state the target kept on disk. A target that cannot be started again makes the
   remaining attempts not reached. The same check runs once more after the
   last attempt, so later verify probes and your scanner find the target up
@@ -583,6 +603,7 @@ rather than failed; use `-expose host` or scan from a container.
 | `group-divergent-refs` | warning | members of a group cite differing `vuln_refs` |
 | `no-ports` | error | `service` declares no ports |
 | `alias-label-too-long` | error / warning | a network alias of the target has a DNS label (the text between dots) longer than 63 characters, so it cannot be resolved; shorten the id. An error for the bare `<id>` when there are sidecars (they reach the target by it), a warning for the `<id>-<state>` scanner alias |
+| `sidecar-alias-collision` | error | a sidecar's name equals (ignoring case) a network alias of the target on the sidecar network, `<id>`, `<id>-vulnerable` or `<id>-patched`: Docker accepts the duplicate and DNS round-robins between target and sidecar. The decoder rejects such a contract too |
 | `undeclared-port` | warning | `healthcheck.tcp.port` or a verify probe's (or `sequence` step's) `port` is not declared in `service.ports` (usually a typo; a `tcp` probe with `closed: true` is exempt) |
 | `shadowed-contract` | warning | the template folder holds a second contract file (`contract.yaml`, `contract.yml`, `template.yaml`); only the first is loaded |
 | `no-patched`, `no-verify`, `weak-verify`, `identical-states` | warning | the template proves less than it could (`identical-states`: vulnerable and patched have the same image, build inputs, command, sidecar images and seed) |
