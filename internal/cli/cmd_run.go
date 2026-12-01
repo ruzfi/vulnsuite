@@ -48,8 +48,10 @@ func (p portMapFlag) Set(v string) error {
 }
 
 // checkHostPortMap rejects -host-port-map keys that are not ports the target
-// publishes in host mode: such a pin would be silently ignored.
-func checkHostPortMap(m map[int]int, c *contract.Contract) error {
+// publishes in host mode: such a pin would be silently ignored. #164: it also
+// rejects a -host-port-map entry for the primary port next to -host-port,
+// which pins the same port (the map would win and -host-port be dropped).
+func checkHostPortMap(m map[int]int, hostPort int, c *contract.Contract) error {
 	pubs := c.Service.HostPublishPorts()
 	published := map[int]bool{}
 	var list []string
@@ -65,6 +67,12 @@ func checkHostPortMap(m map[int]int, c *contract.Contract) error {
 	for _, k := range keys {
 		if !published[k] {
 			return usageError{fmt.Sprintf("-host-port-map %d=%d: %s does not publish container port %d (it publishes %s)", k, m[k], c.ID(), k, strings.Join(list, ", "))}
+		}
+	}
+	if hostPort != 0 && len(pubs) > 0 {
+		if hp, ok := m[pubs[0].Container]; ok {
+			return usageError{fmt.Sprintf("-host-port %d and -host-port-map %d=%d both pin %s's primary port %d; use one of them",
+				hostPort, pubs[0].Container, hp, c.ID(), pubs[0].Container)}
 		}
 	}
 	return nil
@@ -104,6 +112,10 @@ func checkExposureFlags(fs *flag.FlagSet, exp runner.Exposure) (pinned bool, err
 	}
 	// #146: host and macvlan never create the internal network, so
 	// -no-egress there would leave the target with a route off the host.
+	// #164: only internal mode attaches the target to -network.
+	if exp.Mode != runner.ModeInternal && flagSet(fs, "network") {
+		return false, usageError{fmt.Sprintf("-network is used only by -expose internal (the mode is %s)", exp.Mode)}
+	}
 	if exp.Internal && exp.Mode != runner.ModeInternal {
 		return false, usageError{fmt.Sprintf("-no-egress is used only by -expose internal (the mode is %s)", exp.Mode)}
 	}
@@ -403,7 +415,7 @@ Exposure modes:
 				return usageError{fmt.Sprintf("-host-port / -host-port-map pin one target's ports but %d targets would start (%s); select one target, or omit them for free ports", len(runnable), contractIDs(runnable))}
 			}
 			if len(runnable) == 1 && len(exp.HostPortMap) > 0 {
-				if err := checkHostPortMap(exp.HostPortMap, runnable[0]); err != nil {
+				if err := checkHostPortMap(exp.HostPortMap, exp.HostPort, runnable[0]); err != nil {
 					return err
 				}
 			}

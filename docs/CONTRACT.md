@@ -225,7 +225,7 @@ scanner's discrimination cannot be checked). Each state:
 | `environment` | baked into built images and passed at run time. Names must match `^[A-Za-z_][A-Za-z0-9_.-]*$`; values may not contain newlines or other control characters (they become Dockerfile `ENV` lines; `$` is kept literally). |
 | `command` | per-state command override |
 | `sidecars` | per-state sidecar image overrides, `{ <name>: { image, digest } }` -- swap a sidecar to another version for this state (e.g. the fixed release on every node of a multi-node cluster, which will not form across mixed versions). A built sidecar may be overridden too: the state then runs the image instead of the build. There is no per-state `build` |
-| `seed` | `[{ run: "..." }]` shell steps executed inside the container once it is ready (skipped if it never becomes ready). A step that exits non-zero stops the rest, fails verify and fails `run` |
+| `seed` | `[{ run: "..." }]` shell steps executed inside the container once it is ready (skipped if it never becomes ready). A step that exits non-zero stops the rest, fails verify and fails `run`. Each step may run for at most 2 minutes; one that runs longer fails as above and is killed with its whole process tree (as a timed-out `sequence` exec step is), so it cannot keep changing the state behind verify |
 | `verify` | probes that prove the state; when present, at least one |
 
 How a state's image is produced (`vulnsuite list` shows it as KIND):
@@ -327,7 +327,9 @@ An `exec` probe's `stdout_matches` is matched against the command's stdout
 and stderr together: the engine returns the exec's two streams combined, so
 anchor the pattern on text only the success case prints. When an `exec` probe
 or sequence step fails, its detail quotes the command's output (the first
-512 bytes).
+512 bytes). An `exec` probe that does not finish within its `timeout`
+(default 30 s) fails and is killed with its whole process tree, as a
+`sequence` exec step is.
 
 A `closed: true` probe passes only when the connection is refused, or
 accepted and closed at once by a port proxy (below). A dial that times out,
@@ -427,17 +429,20 @@ names a sidecar, and that the sequence asserts something: an
 
 #### How a sequence runs
 
-Before the first attempt, when `service.sanitizer.log_dir` is set, `run`
-stats it through the Docker archive API: it must be a directory with mode
+Before the first attempt, when the sequence has an `expect_sanitizer` step,
+`run` stats `service.sanitizer.log_dir` through the Docker archive API: it must be a directory with mode
 `0777` or `1777`, otherwise verify fails with `sanitizer log_dir /var/log/asan
 is not writable by every user (mode 0755)` (or `does not exist`). A report
 the sanitizer cannot write is lost silently, so this is an error, not a
 warning. An engine that cannot pause containers (for `freeze`/`resume`) or
 read container files (for `log_dir`) fails verify with that reason; the
-sequence is never skipped.
+sequence is never skipped. A sequence without `expect_sanitizer` neither
+checks nor reads `log_dir`, so it runs on an image that has none (a patched
+build without ASan, say).
 
-Each attempt records where the target's log ends and the size, time and
-content of every file in `log_dir`, then runs the steps in order under the
+Each attempt records where the target's log ends (with an `expect_log`
+step) and the size, time and content of every file in `log_dir` (with an
+`expect_sanitizer` step), then runs the steps in order under the
 attempt `timeout`:
 
 | Step | At run time |

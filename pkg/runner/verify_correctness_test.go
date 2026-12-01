@@ -77,7 +77,7 @@ func TestSeedFailureIsRecordedAndFailsVerify(t *testing.T) {
 	fe := enginetest.New()
 	serveRedisOnPublishedPorts(t, fe)
 	fe.ExecFn = func(_, command string) (int, string, error) {
-		if command == "exit 3" {
+		if untracked(command) == "exit 3" {
 			return 3, "seed went wrong", nil
 		}
 		return 0, "", nil
@@ -120,7 +120,7 @@ func TestSeedFailureIsRecordedAndFailsVerify(t *testing.T) {
 func TestSeedFailureReportedWhenVerifyCannotRun(t *testing.T) {
 	fe := enginetest.New()
 	fe.ExecFn = func(_, cmd string) (int, string, error) { // the seed fails; the in-container healthcheck passes
-		if cmd == "false" {
+		if untracked(cmd) == "false" {
 			return 1, "", nil
 		}
 		return 0, "", nil
