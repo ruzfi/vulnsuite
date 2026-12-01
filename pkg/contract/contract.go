@@ -517,6 +517,25 @@ func DigestConflict(image, digest string) bool {
 	return digest != "" && inline != "" && inline != digest
 }
 
+// DockerfilePath is the Dockerfile's path inside a source or build context:
+// Dockerfile when none is set, and slash-separated (see SlashPath).
+func (b Base) DockerfilePath() string { return dockerfilePath(b.Dockerfile) }
+
+// SlashPath turns a template path into the slash-separated form Docker
+// expects. A contract path may be written with backslashes: checkLocalPath
+// and ConfinedPath treat "\" as a separator on every OS, so the path that was
+// checked (and found on disk) is the slash form, and that is what is sent to
+// the daemon, whose Linux side would otherwise look for a file literally
+// named "docker\Dockerfile" (#165).
+func SlashPath(p string) string { return strings.ReplaceAll(p, `\`, "/") }
+
+func dockerfilePath(df string) string {
+	if df == "" {
+		return "Dockerfile"
+	}
+	return SlashPath(df)
+}
+
 // ImageRef is the fully pinned image reference of an image base.
 func (b Base) ImageRef() string {
 	if b.Kind != BaseImage || b.Image == "" {
@@ -527,10 +546,7 @@ func (b Base) ImageRef() string {
 
 // ContentKey is the stable identity of the base, for image reuse.
 func (b Base) ContentKey() string {
-	df := b.Dockerfile
-	if df == "" {
-		df = "Dockerfile"
-	}
+	df := b.DockerfilePath()
 	switch b.Kind {
 	case BaseImage:
 		return "image:" + b.ImageRef()
@@ -648,13 +664,8 @@ type SidecarBuild struct {
 	BuildArgs  map[string]string `yaml:"build_args,omitempty" json:"build_args,omitempty"`
 }
 
-// DockerfilePath is Dockerfile, defaulted.
-func (b SidecarBuild) DockerfilePath() string {
-	if b.Dockerfile == "" {
-		return "Dockerfile"
-	}
-	return b.Dockerfile
-}
+// DockerfilePath is Dockerfile, defaulted and slash-separated (see SlashPath).
+func (b SidecarBuild) DockerfilePath() string { return dockerfilePath(b.Dockerfile) }
 
 // SidecarOverride lets a state swap a sidecar's image (e.g. the patched state
 // of a multi-node target running the fixed version on every node).
@@ -1261,6 +1272,27 @@ func (c *Contract) ImageRef(stateName string) string {
 // ContainerName is the deterministic name of a running target.
 func (c *Contract) ContainerName(stateName string) string {
 	return ContainerName(c.ID(), stateName)
+}
+
+// TargetAlias is the network alias of a target in one state, e.g.
+// "exposed-dotenv-file-vulnerable". It is unique per state, so with both
+// states of a template running each alias resolves to exactly one container.
+func TargetAlias(id, state string) string {
+	return strings.ReplaceAll(id, "/", "-") + "-" + state
+}
+
+// MaxDNSLabel is the longest label of a DNS name (RFC 1035). A network alias
+// with a longer label (between dots) cannot be resolved.
+const MaxDNSLabel = 63
+
+// LongDNSLabel returns the first label of name longer than MaxDNSLabel, or "".
+func LongDNSLabel(name string) string {
+	for _, l := range strings.Split(name, ".") {
+		if len(l) > MaxDNSLabel {
+			return l
+		}
+	}
+	return ""
 }
 
 // ContainerNamePrefix prefixes every container vulnsuite manages.

@@ -140,7 +140,7 @@ Targets run one at a time, and each state is torn down before the next.`,
 				// would be silently dropped. Targets run one at a time, so
 				// the pin may serve each in turn; each must publish it.
 				for _, c := range cs {
-					if err := checkHostPortMap(exp.HostPortMap, c); err != nil {
+					if err := checkHostPortMap(exp.HostPortMap, exp.HostPort, c); err != nil {
 						return err
 					}
 				}

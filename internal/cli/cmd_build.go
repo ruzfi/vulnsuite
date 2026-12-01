@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/ruzfi/vulnsuite/pkg/builder"
 	"github.com/ruzfi/vulnsuite/pkg/contract"
+	"github.com/ruzfi/vulnsuite/pkg/engine"
 	"github.com/ruzfi/vulnsuite/pkg/loader"
 	"github.com/ruzfi/vulnsuite/pkg/runner"
 )
@@ -155,9 +157,12 @@ only (pulls and pushes).`,
 			fs.BoolVar(&ignoreRequires, "ignore-requires", false, "build even when the host does not meet a target's requires")
 			fs.BoolVar(&summary, "summary", false, "with -json, print {built, failed, skipped} instead of the bare array of results")
 		},
-		Run: func(ctx context.Context, g *Global, fs *flag.FlagSet, args []string) error {
+		Run: func(ctx context.Context, g *Global, fs *flag.FlagSet, args []string) (retErr error) {
 			if summary && !g.JSON {
 				return usageError{"-summary shapes the -json output; add -json"}
+			}
+			if jobs < 1 {
+				return usageError{fmt.Sprintf("-j must be at least 1, got %d", jobs)}
 			}
 			posState, args, err := takeState(args)
 			if err != nil {
@@ -198,19 +203,6 @@ only (pulls and pushes).`,
 				loadFailed = append(loadFailed, buildResult{ID: loadErrID(e), Error: e.Error()})
 			}
 			skipped := []outcomeEntry{}
-			var jobsList []builder.Job
-			for _, c := range cs {
-				n := 0
-				for _, s := range want {
-					if c.HasState(s) {
-						jobsList = append(jobsList, builder.Job{Contract: c, State: s})
-						n++
-					}
-				}
-				if n == 0 {
-					skipped = append(skipped, outcomeEntry{ID: c.ID(), Reason: reasonNoState, Detail: "no " + strings.Join(want, " or ") + " state"})
-				}
-			}
 			// emit writes the -json output: the bare result array, or with
 			// -summary the {built, failed, skipped} document.
 			emit := func(results []buildResult) error {
@@ -227,24 +219,65 @@ only (pulls and pushes).`,
 				}
 				return g.emitJSON(sum)
 			}
-			if len(jobsList) == 0 {
-				if g.JSON && (summary || len(loadFailed) > 0) {
-					if err := emit(append([]buildResult{}, loadFailed...)); err != nil {
-						return err
+			// Once the selection is resolved the -json output is emitted on
+			// every way out (success, failure, interrupt, an unreachable
+			// engine) except a usage error, as run does, so a pipeline always
+			// gets a document to parse (#166). final is the result list; until
+			// the builds run it is the load failures (and any aborted jobs).
+			var final []buildResult
+			defer func() {
+				var ue usageError
+				if !g.JSON || errors.As(retErr, &ue) {
+					return
+				}
+				out := final
+				if out == nil {
+					out = append([]buildResult{}, loadFailed...)
+				}
+				retErr = errors.Join(retErr, emit(out))
+			}()
+			var jobsList []builder.Job
+			for _, c := range cs {
+				n := 0
+				for _, s := range want {
+					if c.HasState(s) {
+						jobsList = append(jobsList, builder.Job{Contract: c, State: s})
+						n++
 					}
 				}
+				if n == 0 {
+					skipped = append(skipped, outcomeEntry{ID: c.ID(), Reason: reasonNoState, Detail: "no " + strings.Join(want, " or ") + " state"})
+				}
+			}
+			if len(jobsList) == 0 {
 				if len(loadFailed) > 0 {
 					return fmt.Errorf("%d template(s) failed to load; nothing to build", len(loadFailed))
 				}
 				return fmt.Errorf("nothing to build")
 			}
+			// abort records every pending job as not attempted: skipped
+			// (aborted) in the -summary document, and in the bare array
+			// with the error, as a job cancelled before it started.
+			abort := func(err error) error {
+				final = append([]buildResult{}, loadFailed...)
+				for _, j := range jobsList {
+					if summary {
+						skipped = append(skipped, outcomeEntry{ID: j.Contract.ID(), State: j.State, Reason: reasonAborted, Detail: err.Error()})
+					} else {
+						final = append(final, buildResult{ID: j.Contract.ID(), State: j.State, Error: err.Error()})
+					}
+				}
+				sortResults(final)
+				sortOutcomes(skipped)
+				return err
+			}
 			eng, err := g.Engine(ctx)
 			if err != nil {
-				return err
+				return abort(err)
 			}
 			host, err := eng.Info(ctx)
 			if err != nil {
-				return err
+				return abort(err)
 			}
 			b := builder.New(eng)
 			// Preflight each job's target: skip unsupported hosts, emulate
@@ -276,11 +309,7 @@ only (pulls and pushes).`,
 			}
 			jobsList = kept
 			if len(jobsList) == 0 {
-				if g.JSON && (summary || len(loadFailed) > 0) {
-					if err := emit(append([]buildResult{}, loadFailed...)); err != nil {
-						return err
-					}
-				}
+				sortOutcomes(skipped)
 				if len(loadFailed) > 0 {
 					return fmt.Errorf("%d template(s) failed to load; nothing else to build (all targets skipped by host requirements; -ignore-requires to override)", len(loadFailed))
 				}
@@ -399,18 +428,10 @@ only (pulls and pushes).`,
 				// The bare array lists every job, a cancelled one with its error.
 				results = append(results, cancelled...)
 			}
-			sort.Slice(results, func(i, j int) bool {
-				if results[i].ID != results[j].ID {
-					return results[i].ID < results[j].ID
-				}
-				return results[i].State < results[j].State
-			})
+			sortResults(results)
 			sortOutcomes(skipped)
-			if g.JSON {
-				if err := emit(results); err != nil {
-					return err
-				}
-			} else {
+			final = results // the deferred emit prints it with -json
+			if !g.JSON {
 				ok := len(results) - failed - len(cancelled)
 				line := fmt.Sprintf("\n%d ok, %d failed", ok, failed)
 				if len(cancelled) > 0 {
@@ -427,6 +448,16 @@ only (pulls and pushes).`,
 			return nil
 		},
 	}
+}
+
+// sortResults orders build results by id, then state.
+func sortResults(rs []buildResult) {
+	sort.SliceStable(rs, func(i, j int) bool {
+		if rs[i].ID != rs[j].ID {
+			return rs[i].ID < rs[j].ID
+		}
+		return rs[i].State < rs[j].State
+	})
 }
 
 // sortOutcomes orders skipped/failed entries by id, then state.
@@ -503,14 +534,65 @@ func indent(s, prefix string) string {
 
 // -- images -------------------------------------------------------------------
 
+// vulnsuiteImages lists the local tags of vulnsuite's images, sorted and
+// de-duplicated: those under the vulnsuite/ repository, and every tag of an
+// image carrying the dev.vulnsuite.id label the builder stamps, which includes
+// the registry tags build -push adds to built images and sidecars (#166). A
+// prebuilt state runs the upstream image itself: neither it nor its -push
+// tags are vulnsuite's to list or remove.
+func vulnsuiteImages(ctx context.Context, eng engine.Engine) ([]string, error) {
+	local, err := eng.ImageList(ctx, engine.ImageListOptions{RepoPrefix: contract.ImageRepoPrefix + "/"})
+	if err != nil {
+		return nil, err
+	}
+	labelled, err := eng.ImageList(ctx, engine.ImageListOptions{Label: builder.LabelID})
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, r := range append(local, labelled...) {
+		if !seen[r] {
+			seen[r] = true
+			out = append(out, r)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// hashTag is a tag ending in a content hash: <state>-<hash> or
+// sidecar-<name>-<hash>.
+var hashTag = regexp.MustCompile(`^(.+)-([0-9a-f]{12})$`)
+
+// splitImageRef splits a vulnsuite image ref (<repo>/<id>:<tag>, the repo
+// vulnsuite or a -push registry) into the template id, the state (or
+// sidecar-<name>) and the content hash ("" for a moving registry tag).
+func splitImageRef(ref string) (id, state, hash string) {
+	repo, tag := ref, ""
+	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
+		repo, tag = ref[:i], ref[i+1:]
+	}
+	id = repo[strings.LastIndex(repo, "/")+1:]
+	if m := hashTag.FindStringSubmatch(tag); m != nil {
+		return id, m[1], m[2]
+	}
+	return id, tag, ""
+}
+
 func cmdImages() *Command {
 	var rm bool
 	return &Command{
 		Name:  "images",
 		Short: "list (or remove) the images vulnsuite has built locally",
 		Usage: "[-rm]",
+		Long: `Lists every local tag of a vulnsuite image: the ` + contract.ImageRepoPrefix + `/<id>:... tags build
+and run create, and every tag of an image vulnsuite built (it carries the
+` + builder.LabelID + ` label), so the <registry>/<id>:<state>[-<hash>] tags build -push
+adds to built images are listed, and removed by -rm, too. A prebuilt state runs
+the upstream image itself, which is left alone, -push tags included.`,
 		Flags: func(fs *flag.FlagSet) {
-			fs.BoolVar(&rm, "rm", false, "remove every vulnsuite-built image")
+			fs.BoolVar(&rm, "rm", false, "remove every vulnsuite image tag (local and the registry tags of build -push)")
 		},
 		NoArgs: true,
 		Run: func(ctx context.Context, g *Global, fs *flag.FlagSet, args []string) (retErr error) {
@@ -537,11 +619,10 @@ func cmdImages() *Command {
 			if err != nil {
 				return err
 			}
-			list, err := eng.ImageList(ctx, contract.ImageRepoPrefix+"/")
+			list, err := vulnsuiteImages(ctx, eng)
 			if err != nil {
 				return err
 			}
-			sort.Strings(list)
 			if list != nil {
 				refs = list // -json prints [] (not null) when there are none
 			}
@@ -570,13 +651,8 @@ func cmdImages() *Command {
 			tw := tabwriter.NewWriter(g.Stdout, 2, 4, 2, ' ', 0)
 			fmt.Fprintln(tw, "ID\tSTATE\tHASH\tREF")
 			for _, r := range refs {
-				repo, tag, _ := strings.Cut(strings.TrimPrefix(r, contract.ImageRepoPrefix+"/"), ":")
-				// <state>-<hash>, or sidecar-<name>-<hash> for a built sidecar.
-				state, hash := tag, ""
-				if i := strings.LastIndex(tag, "-"); i >= 0 {
-					state, hash = tag[:i], tag[i+1:]
-				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", repo, state, hash, r)
+				id, state, hash := splitImageRef(r)
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", id, state, hash, r)
 			}
 			tw.Flush()
 			return nil

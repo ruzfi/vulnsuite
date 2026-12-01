@@ -121,6 +121,10 @@ base: { kind: build, context: src, dockerfile: Dockerfile, build_args: {} }
   `copy from`/`to` headers are read, git's quoted form `"a/\056\056/x"`
   included). Without GNU patch (BSD patch on macOS) the build fails
   with `git apply`'s error.
+- Every image reference (`base.image`, a state's `image`, a sidecar's
+  `image` and a state's sidecar override) must be a valid Docker reference,
+  `name[:tag][@sha256:<64 hex>]` with a lower-case repository and no
+  whitespace or control characters; anything else is a schema error.
 - Per-state `image` overrides and every sidecar image (`service.sidecars`
   and per-state `sidecars` overrides) must pin `digest` too
   (`unpinned-state-image`, `unpinned-sidecar`; `-allow-unpinned` downgrades
@@ -137,7 +141,7 @@ base: { kind: build, context: src, dockerfile: Dockerfile, build_args: {} }
 | `command` | string or list; overrides the image command |
 | `environment` | map; merged with the state's environment (state wins). Names must match `^[A-Za-z_][A-Za-z0-9_.-]*$` (also for a sidecar's `environment`); values may contain newlines |
 | `healthcheck` | `{ http: { path, status }, timeout: 60s }` or `{ tcp: { port }, timeout }` (not both: an `http` check uses the primary port); `timeout` is `<n>s|m|h`, greater than 0 and at most `24h` (default 60s). When the target cannot be reached from the machine running vulnsuite, it is checked from inside the target: the port must be listening, and an `http` check uses `curl` if the image has it |
-| `sidecars` | helper containers `{ name, image, digest, command, environment }` (names unique, matching `^[A-Za-z0-9][A-Za-z0-9_.-]*$`: a name is part of the sidecar's container name and its network alias) started with each target state on a private network shared only with that state's target, reachable there by `name` in every exposure mode; each state gets its own sidecars (`command` sets the container command, e.g. a `server ...` arg list for a clustered node). Instead of `image`/`digest` a sidecar may have a `build: { context, dockerfile, build_args }` to run an image built from the template, e.g. a driver or fake-DNS sidecar that runs the template's own scripts: exactly one of `image` and `build` is set, and a `build` takes no `digest`. See **Built sidecars** below |
+| `sidecars` | helper containers `{ name, image, digest, command, environment }` (names unique, matching `^[A-Za-z0-9][A-Za-z0-9_.-]*$` and at most 63 characters: a name is part of the sidecar's container name and its network alias, a DNS label) started with each target state on a private network shared only with that state's target, reachable there by `name` in every exposure mode; each state gets its own sidecars (`command` sets the container command, e.g. a `server ...` arg list for a clustered node). Instead of `image`/`digest` a sidecar may have a `build: { context, dockerfile, build_args }` to run an image built from the template, e.g. a driver or fake-DNS sidecar that runs the template's own scripts: exactly one of `image` and `build` is set, and a `build` takes no `digest`. See **Built sidecars** below |
 | `user` | run-as `uid` or `uid:gid` |
 | `cap_add` / `cap_drop` | Linux capabilities, e.g. `cap_drop: [ALL]` then `cap_add: [CAP_NET_BIND_SERVICE]` |
 | `sanitizer` | `{ log_dir: /var/log/asan }`: the directory a sanitizer-instrumented target writes its reports to, read by a `sequence`'s `expect_sanitizer` steps. An absolute, canonical plain path (the characters of `overlay[].dest`, no `..`, `.`, `//` or trailing `/`, not `/`). Point the runtime at it yourself (`ASAN_OPTIONS=...:log_path=/var/log/asan/asan`) and create it writable by every user in the image. Not part of the image hash |
@@ -225,7 +229,7 @@ scanner's discrimination cannot be checked). Each state:
 | `environment` | baked into built images and passed at run time. Names must match `^[A-Za-z_][A-Za-z0-9_.-]*$`; values may not contain newlines or other control characters (they become Dockerfile `ENV` lines; `$` is kept literally). |
 | `command` | per-state command override |
 | `sidecars` | per-state sidecar image overrides, `{ <name>: { image, digest } }` -- swap a sidecar to another version for this state (e.g. the fixed release on every node of a multi-node cluster, which will not form across mixed versions). A built sidecar may be overridden too: the state then runs the image instead of the build. There is no per-state `build` |
-| `seed` | `[{ run: "..." }]` shell steps executed inside the container once it is ready (skipped if it never becomes ready). A step that exits non-zero stops the rest, fails verify and fails `run` |
+| `seed` | `[{ run: "..." }]` shell steps executed inside the container once it is ready (skipped if it never becomes ready). A step that exits non-zero stops the rest, fails verify and fails `run`. Each step may run for at most 2 minutes; one that runs longer fails as above and is killed with its whole process tree (as a timed-out `sequence` exec step is), so it cannot keep changing the state behind verify |
 | `verify` | probes that prove the state; when present, at least one |
 
 How a state's image is produced (`vulnsuite list` shows it as KIND):
@@ -264,8 +268,8 @@ in the template, with `build.dockerfile` (default `Dockerfile`) inside it and
 `build_args` passed to the build. The context follows the rules of
 `base.context` (see **Paths**) and is sent the same way: `.dockerignore`
 honoured, `.git` left out, symlinks never followed. Its name must match
-`^[A-Za-z0-9][A-Za-z0-9_.-]*$` (at most 100 characters), as it is part of
-the image tag:
+`^[A-Za-z0-9][A-Za-z0-9_.-]*$` (at most 63 characters, as for every
+sidecar: the name is its network alias), and it is part of the image tag:
 
 `vulnsuite/<id>:sidecar-<name>-<hash>`
 
@@ -327,7 +331,9 @@ An `exec` probe's `stdout_matches` is matched against the command's stdout
 and stderr together: the engine returns the exec's two streams combined, so
 anchor the pattern on text only the success case prints. When an `exec` probe
 or sequence step fails, its detail quotes the command's output (the first
-512 bytes).
+512 bytes). An `exec` probe that does not finish within its `timeout`
+(default 30 s) fails and is killed with its whole process tree, as a
+`sequence` exec step is.
 
 A `closed: true` probe passes only when the connection is refused, or
 accepted and closed at once by a port proxy (below). A dial that times out,
@@ -427,17 +433,20 @@ names a sidecar, and that the sequence asserts something: an
 
 #### How a sequence runs
 
-Before the first attempt, when `service.sanitizer.log_dir` is set, `run`
-stats it through the Docker archive API: it must be a directory with mode
+Before the first attempt, when the sequence has an `expect_sanitizer` step,
+`run` stats `service.sanitizer.log_dir` through the Docker archive API: it must be a directory with mode
 `0777` or `1777`, otherwise verify fails with `sanitizer log_dir /var/log/asan
 is not writable by every user (mode 0755)` (or `does not exist`). A report
 the sanitizer cannot write is lost silently, so this is an error, not a
 warning. An engine that cannot pause containers (for `freeze`/`resume`) or
 read container files (for `log_dir`) fails verify with that reason; the
-sequence is never skipped.
+sequence is never skipped. A sequence without `expect_sanitizer` neither
+checks nor reads `log_dir`, so it runs on an image that has none (a patched
+build without ASan, say).
 
-Each attempt records where the target's log ends and the size, time and
-content of every file in `log_dir`, then runs the steps in order under the
+Each attempt records where the target's log ends (with an `expect_log`
+step) and the size, time and content of every file in `log_dir` (with an
+`expect_sanitizer` step), then runs the steps in order under the
 attempt `timeout`:
 
 | Step | At run time |
@@ -511,7 +520,9 @@ own:
 
 - `overlay[].src`, `patch`, `base.context`, `base.dockerfile` and a sidecar's
   `build.context` and `build.dockerfile` are relative paths inside the
-  template folder (a `dockerfile` inside its context).
+  template folder (a `dockerfile` inside its context). A backslash is read
+  as `/` on every host (a `dockerfile: docker\Dockerfile` is sent to Docker
+  as `docker/Dockerfile`).
   Absolute paths (`/etc/x`, `C:/x`), `..` segments and control characters are
   schema errors. A symlink is allowed only when its target is inside the template
   folder too; one pointing elsewhere is refused at build time and reported by
@@ -571,6 +582,7 @@ rather than failed; use `-expose host` or scan from a container.
 | `group-multi-category` | warning | a group spans more than one product surface |
 | `group-divergent-refs` | warning | members of a group cite differing `vuln_refs` |
 | `no-ports` | error | `service` declares no ports |
+| `alias-label-too-long` | error / warning | a network alias of the target has a DNS label (the text between dots) longer than 63 characters, so it cannot be resolved; shorten the id. An error for the bare `<id>` when there are sidecars (they reach the target by it), a warning for the `<id>-<state>` scanner alias |
 | `undeclared-port` | warning | `healthcheck.tcp.port` or a verify probe's (or `sequence` step's) `port` is not declared in `service.ports` (usually a typo; a `tcp` probe with `closed: true` is exempt) |
 | `shadowed-contract` | warning | the template folder holds a second contract file (`contract.yaml`, `contract.yml`, `template.yaml`); only the first is loaded |
 | `no-patched`, `no-verify`, `weak-verify`, `identical-states` | warning | the template proves less than it could (`identical-states`: vulnerable and patched have the same image, build inputs, command, sidecar images and seed) |

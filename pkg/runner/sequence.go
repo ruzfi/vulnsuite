@@ -236,12 +236,15 @@ func (x *sequenceExec) preflight(ctx context.Context, s *contract.SequenceProbe)
 			return errNoPause
 		}
 	}
+	// #164: only an expect_sanitizer step reads the log_dir. A sequence of
+	// exec or expect_log steps runs on an image without one (a patched build
+	// without ASan, say).
+	if !hasStep(s, "expect_sanitizer") {
+		return ""
+	}
 	dir := x.logDir()
 	if dir == "" {
-		if hasStep(s, "expect_sanitizer") {
-			return "expect_sanitizer needs service.sanitizer.log_dir"
-		}
-		return ""
+		return "expect_sanitizer needs service.sanitizer.log_dir"
 	}
 	fr, ok := x.r.Engine.(engine.FileReader)
 	if !ok {
@@ -542,7 +545,7 @@ func (x *sequenceExec) attempt(parent context.Context, s *contract.SequenceProbe
 		}
 		as.logMark = m
 	}
-	if dir := x.logDir(); dir != "" && as.notReached == "" {
+	if dir := x.logDir(); dir != "" && as.notReached == "" && hasStep(s, "expect_sanitizer") {
 		snap, err := x.snapshotLogDir(ctx, dir)
 		if err != nil {
 			as.notReached = fmt.Sprintf("list sanitizer log_dir %s: %v", dir, err)
@@ -732,9 +735,30 @@ func killStepScript(pidFile string) string {
 // process tree, by its PID file, on a context of its own (the attempt's may
 // be over).
 func (x *sequenceExec) killStep(parent context.Context, container, pidFile string) {
+	x.r.killStep(parent, container, pidFile)
+}
+
+// killStep kills a tracked exec (see trackStepPID) that may still be running,
+// with its whole process tree, by its PID file, on a context of its own (the
+// caller's may be over).
+func (r *Runner) killStep(parent context.Context, container, pidFile string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), killStepTimeout)
 	defer cancel()
-	_, _, _ = x.r.Engine.ContainerExec(ctx, container, killStepScript(pidFile), killStepTimeout)
+	_, _, _ = r.Engine.ContainerExec(ctx, container, killStepScript(pidFile), killStepTimeout)
+}
+
+// trackedExec runs command in container like ContainerExec, wrapped by
+// trackStepPID (#164). When the exec errors (its timeout, or ctx ended) the
+// command may still be running in the container, since the daemon cannot kill
+// an exec: it is killed with its process tree. A command that ran to an exit
+// code has ended and needs no kill.
+func (r *Runner) trackedExec(ctx context.Context, container, command string, timeout time.Duration) (int, string, error) {
+	pidFile := stepPIDFile()
+	code, out, err := r.Engine.ContainerExec(ctx, container, trackStepPID(command, pidFile), timeout)
+	if err != nil {
+		r.killStep(ctx, container, pidFile)
+	}
+	return code, out, err
 }
 
 // sidecarDetail names the sidecar an exec step ran in.

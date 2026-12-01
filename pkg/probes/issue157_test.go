@@ -67,6 +67,26 @@ func TestWaitForPortClampedToTimeout(t *testing.T) {
 	}
 }
 
+// #164 item 1: near the deadline the listener check must not shrink below
+// ListenerGrace, or a port proxy that closes its accepted connection after
+// ~20ms reads as a listener. A tiny timeout must report not ready, and the
+// wait overruns the deadline by at most about one ListenerGrace.
+func TestWaitForPortTinyTimeoutSlowProxyClose(t *testing.T) {
+	port := serve(t, func(c net.Conn) {
+		time.Sleep(20 * time.Millisecond)
+		c.Close()
+	})
+	for i := range 10 {
+		start := time.Now()
+		if WaitForPort(context.Background(), "127.0.0.1", port, 5*time.Millisecond, true) {
+			t.Fatalf("attempt %d: ready on a port proxy that closes after 20ms with nothing behind it", i)
+		}
+		if el := time.Since(start); el > ListenerGrace+time.Second {
+			t.Fatalf("attempt %d: WaitForPort took %s for a 5ms timeout", i, el)
+		}
+	}
+}
+
 // #157: only a failed dial is a transport failure for an http probe. A peer
 // that connects and then answers with garbage, or speaks plain text to a TLS
 // client, answered: that is a failed probe, not "could not reach".

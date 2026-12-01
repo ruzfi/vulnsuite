@@ -25,12 +25,12 @@ packages behind the CLI see [ARCHITECTURE.md](ARCHITECTURE.md).
 vulnsuite list [selector...] [filters] [-variants] [-runnable]   list and filter templates (aliases: ls, search)
 vulnsuite list -group H [filters] [-runnable]                    one variant group (no selectors alongside)
 vulnsuite info <selector>                                        states, build kinds, probes, scanner templates (alias: show)
-vulnsuite validate [-t SEL]... [-strict] [-allow-unpinned]       structure + semantic lint
+vulnsuite validate [-t SEL]... [-all] [-strict] [-allow-unpinned] [-nuclei-templates DIR] [-nmap-scripts DIR]  structure + semantic lint
 vulnsuite build [vulnerable|patched] -t SEL... | -f FILE | <filters> | -all [-variants] [-j N] [-push -registry REG]
 vulnsuite run [vulnerable|patched] -t SEL... | -f FILE | <filters> | -all [-variants] [-expose MODE] [-detach]
 vulnsuite stamp -t SEL... | -f FILE | <filters> | -all [-dry-run]  run every state; record metadata.verified_on when all verify ok
-vulnsuite ps                                                     running targets (id, state, ip)
-vulnsuite targets [-file FILE] [-by auto|ip|alias|host]          scannable URLs, right port per template
+vulnsuite ps [-network N]                                        running targets (id, state, ip)
+vulnsuite targets [-file FILE] [-by auto|ip|alias|host] [-network N]  scannable URLs, right port per template
 vulnsuite stop [-t SEL]... [-variants] [-prune-net [-network N]] tear down (targets, their sidecars and sidecar networks; alias: down)
 vulnsuite images [-rm]                                           locally built images
 vulnsuite host [-no-pull]                                        what the daemon's machine offers: arch, CPU flags, /dev/kvm, kernel, amd64 (alias: doctor)
@@ -158,7 +158,10 @@ vulnsuite list -since 2023-01-01                # disclosed on or after a date
   write after `-refresh-kev` is reported. `list`
   prints the source and its age (`kev_source` in `-json`) and warns when the
   data is more than 30 days old. Offline with neither present, KEV shows as `?`
-  and `-kev`/`-no-kev` are unavailable.
+  and `-kev`/`-no-kev` are unavailable. On `run`, `build` and `stamp` (and in
+  a `-f` / suite filter line) `-refresh-kev` needs `-kev` or `-no-kev`: the
+  catalog is only read to filter, so on its own it is a usage error; `list
+  -refresh-kev` refreshes the cache and fills the KEV column.
 - `-year` / `-since`: from `metadata.disclosed`, falling back to the CVE-id
   year.
 
@@ -260,8 +263,8 @@ vulnsuite build -t grafana -force -no-cache     # rebuild from scratch
 vulnsuite build -all -push -registry ghcr.io/you/vulnsuite
 ```
 
-`-registry` without `-push` is a usage error (it would do nothing), and a state
-named twice in `-state` is built once.
+`-registry` without `-push` is a usage error (it would do nothing), as is
+`-j` below 1, and a state named twice in `-state` is built once.
 
 A sidecar with a `build` (see [CONTRACT.md](CONTRACT.md#built-sidecars)) is
 built together with each state that runs it, as
@@ -277,6 +280,12 @@ Built images carry labels (`dev.vulnsuite.id`, `.state`, `.hash`,
 `.vuln_refs`) and bake the state's environment in, so a published image is
 self-contained: `docker run ghcr.io/you/vulnsuite/<id>:vulnerable` is the
 vulnerable target, no vulnsuite needed.
+
+`vulnsuite images` lists, and `images -rm` removes, every local `vulnsuite/…`
+tag plus every tag of an image carrying the `dev.vulnsuite.id` label, so the
+`<registry>/…` tags `-push` adds to built images and built sidecars go with
+them. A prebuilt (image-kind) state is the upstream image itself, unlabelled:
+its `-push` tags are left alone, like the upstream tag.
 
 Push credentials come from `~/.docker/config.json` (its credential helpers,
 or its `auths` entries in any form the docker CLI writes: `auth`, separate
@@ -365,7 +374,10 @@ for the bare `run -json` array: once the selection is resolved it is printed
 on every way out but a usage error (`[]` when a template fails to load or
 nothing came up), and `targets -json` prints `[]` when nothing is running,
 still exiting non-zero. With the daemon unreachable, `ps -json` and `images -json` print `[]`,
-`images -rm -json` prints `{"removed": [], "failed": []}`,
+`images -rm -json` prints `{"removed": [], "failed": []}`, `list -json
+-runnable` prints `[]`, `build -json` prints its array (with `-summary`, its
+document) holding the load failures and every job as not attempted (an
+`error` in the array, `aborted` under `skipped` with `-summary`),
 `stop -json` prints `{"removed": [], "network_removed": false}` and `host
 -json` prints `{"error": "..."}`, all exiting 1. In `build`,
 jobs an interrupt stopped before they started are counted (`N ok, M failed, K
@@ -447,8 +459,9 @@ the URLs it prints work from the scanner's machine; a port bound to all
 interfaces (`-bind 0.0.0.0`) is reported as `127.0.0.1`.
 
 Flags that belong to another exposure mode are usage errors (exit 2) rather
-than being ignored: `-bind` outside `host` mode, and `-parent`, `-ip`,
-`-subnet` or `-gateway` outside `macvlan` mode.
+than being ignored: `-bind` outside `host` mode, `-network` and `-no-egress`
+outside `internal` mode, and `-parent`, `-ip`, `-subnet` or `-gateway`
+outside `macvlan` mode.
 
 A template may publish more than one port: the primary is always published, and
 any port marked `publish: true` in the contract is published alongside it and
@@ -459,7 +472,8 @@ then reports skipped (not verified) unless another probe fails. `-host-port` pin
 published ports get a free host port assigned by the Docker daemon (on its own
 machine, so this works with a remote daemon too), all reported by `ps`, `targets` and
 `-targets-file`. A `-host-port-map` key that is not a port the target publishes
-is a usage error:
+is a usage error, and so is a `-host-port-map` entry for the primary port next
+to `-host-port` (both would pin the same port; use one):
 
 ```bash
 vulnsuite run -t <target> -expose host \

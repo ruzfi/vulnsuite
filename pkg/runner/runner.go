@@ -109,11 +109,8 @@ func CleanupContext(parent context.Context) (context.Context, context.CancelFunc
 }
 
 // TargetAlias is the network alias of a target in one state, e.g.
-// "exposed-dotenv-file-vulnerable". It is unique per state, so with both
-// states of a template running each alias resolves to exactly one container.
-func TargetAlias(id, state string) string {
-	return strings.ReplaceAll(id, "/", "-") + "-" + state
-}
+// "exposed-dotenv-file-vulnerable"; see contract.TargetAlias.
+func TargetAlias(id, state string) string { return contract.TargetAlias(id, state) }
 
 // SidecarContainerName is the container name of a sidecar of one target state:
 // vulnsuite-<id>-<state>-<sidecar>. Each state has its own sidecars.
@@ -669,6 +666,10 @@ func (r *Runner) seed(ctx context.Context, st *contract.State, h *Handle) {
 	h.Seeds = append(h.Seeds, r.runSeeds(ctx, st, h)...)
 }
 
+// SeedTimeout bounds one seed step. A step that runs longer fails, and it is
+// killed with its process tree (#164) instead of running on in the target.
+const SeedTimeout = 2 * time.Minute
+
 // runSeeds runs the state's seed steps and returns each outcome (see seed).
 func (r *Runner) runSeeds(ctx context.Context, st *contract.State, h *Handle) []SeedResult {
 	var results []SeedResult
@@ -683,7 +684,7 @@ func (r *Runner) runSeeds(ctx context.Context, st *contract.State, h *Handle) []
 			results = append(results, res)
 			continue
 		}
-		code, out, err := r.Engine.ContainerExec(ctx, h.Container, step.Run, 2*time.Minute)
+		code, out, err := r.trackedExec(ctx, h.Container, step.Run, SeedTimeout)
 		res.ExitCode = code
 		switch {
 		case err != nil:
@@ -1138,9 +1139,11 @@ func (r *Runner) waitReady(ctx context.Context, c *contract.Contract, h *Handle,
 	}
 	switch {
 	case hc.HTTP != nil && h.Scheme != "":
+		// #164: the same path the in-container check (httpScript) requests,
+		// with the leading "/" it adds; "GET healthz" is a 400 on most servers.
 		path := hc.HTTP.Path
-		if path == "" {
-			path = "/"
+		if !strings.HasPrefix(path, "/") {
+			path = "/" + path
 		}
 		h.Ready = probes.WaitForHTTP(ctx, host, port, h.Scheme, path, hc.HTTP.Status, time.Until(deadline))
 	case hc.TCP != nil && hc.TCP.Port != 0:
@@ -1326,10 +1329,14 @@ func (r *Runner) runProbes(ctx context.Context, c *contract.Contract, st *contra
 		h.VerifyDetail = "no verify probes declared"
 		return
 	}
-	exec := func(ctx context.Context, container, command string, timeout time.Duration) (int, string, error) {
+	// Sequence steps wrap and kill their own execs (sequenceExec.attempt),
+	// so they get the plain exec. Exec probes get trackedExec (#164): one that
+	// times out is killed instead of running on in the target.
+	plain := func(ctx context.Context, container, command string, timeout time.Duration) (int, string, error) {
 		return r.Engine.ContainerExec(ctx, container, command, timeout)
 	}
-	seq := r.sequenceFunc(c, st, h, exec)
+	exec := probes.ExecFunc(r.trackedExec)
+	seq := r.sequenceFunc(c, st, h, plain)
 	tgt, why := r.networkTarget(c, h, exec)
 	if why != "" {
 		r.runExecProbesOnly(ctx, st, h, probes.Target{Container: h.Container, Exec: exec, Sequence: seq}, why)
@@ -1365,10 +1372,12 @@ func (r *Runner) runProbes(ctx context.Context, c *contract.Contract, st *contra
 			}
 		}
 	}
-	if h.DaemonRemote && allTransportFailures(results) {
+	if h.Exposure.Mode == ModeHost && h.DaemonRemote && allTransportFailures(results) {
 		// Every probe failed to connect and the daemon is remote: the bound
 		// address isn't reachable from here, which is an addressing problem, not
-		// a wrong state.
+		// a wrong state. Host mode only (#164): in macvlan the readiness check
+		// already reached the address, -bind does not apply, and a refused
+		// probe is a failed probe.
 		h.Probes = results
 		h.VerifyDetail = remoteProbeHint(h)
 		return
@@ -1703,6 +1712,10 @@ func pinnedHostPorts(exp Exposure, pubs []contract.Port, checkFree bool) (map[in
 			want = exp.HostPort // -host-port maps the primary
 		}
 		if m, ok := exp.HostPortMap[pp.Container]; ok {
+			if want != 0 && want != m {
+				// #164: one would be dropped silently.
+				return nil, fmt.Errorf("host port %d (-host-port) and %d (-host-port-map) are both requested for the primary container port %d", want, m, pp.Container)
+			}
 			want = m
 		}
 		if want == 0 {

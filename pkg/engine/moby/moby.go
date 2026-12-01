@@ -244,15 +244,19 @@ func (e *Engine) ImageRemove(ctx context.Context, ref string, force bool) error 
 	return err
 }
 
-func (e *Engine) ImageList(ctx context.Context, repoPrefix string) ([]string, error) {
-	res, err := e.cli.ImageList(ctx, client.ImageListOptions{})
+func (e *Engine) ImageList(ctx context.Context, opts engine.ImageListOptions) ([]string, error) {
+	var lo client.ImageListOptions
+	if opts.Label != "" {
+		lo.Filters = client.Filters{}.Add("label", opts.Label)
+	}
+	res, err := e.cli.ImageList(ctx, lo)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
 	for _, im := range res.Items {
 		for _, t := range im.RepoTags {
-			if strings.HasPrefix(t, repoPrefix) {
+			if opts.Match(t, im.Labels) {
 				out = append(out, t)
 			}
 		}

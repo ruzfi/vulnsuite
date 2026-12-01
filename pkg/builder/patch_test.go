@@ -232,3 +232,103 @@ func TestCheckoutSourceForcesLF(t *testing.T) {
 		t.Errorf("git calls: %q", lines)
 	}
 }
+
+// fakeRepo writes a repository layout at gitDir whose config defines a
+// filter driver (and core.fsmonitor) that would create marker, applied to
+// every path by its info/attributes.
+func fakeRepo(t *testing.T, gitDir, marker string) {
+	t.Helper()
+	cmd := "touch '" + marker + "'; cat"
+	files := map[string]string{
+		"HEAD":            "ref: refs/heads/main\n",
+		"config":          "[core]\n\trepositoryformatversion = 0\n[filter \"x\"]\n\tclean = " + cmd + "\n\tsmudge = " + cmd + "\n",
+		"info/attributes": "* filter=x\n",
+	}
+	for _, d := range []string{"objects", "refs/heads"} {
+		if err := os.MkdirAll(filepath.Join(gitDir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, body := range files {
+		p := filepath.Join(gitDir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// GHSA-36h8-r6vm-j29c: git apply must not read a repository the template
+// ships in its build context. A bare-repository layout at the context root,
+// a .git directory, or a .git file pointing at a bare layout inside the
+// context, each with a filter driver whose command would create a marker
+// file, must neither run that command nor stop the patch applying.
+func TestApplyPatchIgnoresContextRepository(t *testing.T) {
+	needGit(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("shell filter command")
+	}
+	cases := map[string]func(t *testing.T, dir, marker string){
+		"bare layout": func(t *testing.T, dir, marker string) { fakeRepo(t, dir, marker) },
+		".git dir":    func(t *testing.T, dir, marker string) { fakeRepo(t, filepath.Join(dir, ".git"), marker) },
+		".git file": func(t *testing.T, dir, marker string) {
+			fakeRepo(t, filepath.Join(dir, "inner"), marker)
+			write(t, dir, ".git", "gitdir: inner\n")
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			marker := filepath.Join(t.TempDir(), "pwned")
+			dir := filepath.Join(t.TempDir(), "ctx")
+			write(t, dir, "app.txt", "vulnerable\n")
+			write(t, dir, ".gitattributes", "* filter=x\n")
+			setup(t, dir, marker)
+			err := (&Builder{}).applyPatch(context.Background(), dir, writePatch(t, flipPatch))
+			if _, serr := os.Lstat(marker); serr == nil {
+				t.Fatal("git ran a command from the build context's repository config")
+			}
+			if err != nil {
+				t.Fatalf("applyPatch: %v", err)
+			}
+			if got := readString(t, filepath.Join(dir, "app.txt")); got != "patched\n" {
+				t.Fatalf("app.txt = %q, want patched", got)
+			}
+		})
+	}
+}
+
+// The local build path: copyTree leaves a template's .git directories
+// behind (as the content hash and the daemon context do), and the copy is
+// patched without running the filter they configure.
+func TestCopyTreeThenPatchSkipsDotGit(t *testing.T) {
+	needGit(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("shell filter command")
+	}
+	marker := filepath.Join(t.TempDir(), "pwned")
+	src := t.TempDir()
+	write(t, src, "app.txt", "vulnerable\n")
+	fakeRepo(t, filepath.Join(src, ".git"), marker)
+	fakeRepo(t, filepath.Join(src, "sub", ".git"), marker)
+	dst := filepath.Join(t.TempDir(), "ctx")
+	if err := copyTree(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	for _, gone := range []string{".git", "sub/.git"} {
+		if _, err := os.Lstat(filepath.Join(dst, gone)); err == nil {
+			t.Errorf("copyTree copied %s", gone)
+		}
+	}
+	err := (&Builder{}).applyPatch(context.Background(), dst, writePatch(t, flipPatch))
+	if _, serr := os.Lstat(marker); serr == nil {
+		t.Fatal("git ran the template's filter")
+	}
+	if err != nil {
+		t.Fatalf("applyPatch: %v", err)
+	}
+	if got := readString(t, filepath.Join(dst, "app.txt")); got != "patched\n" {
+		t.Fatalf("app.txt = %q, want patched", got)
+	}
+}

@@ -61,6 +61,7 @@ type daemon struct {
 
 type stubImage struct {
 	id, os, arch, variant string
+	labels                map[string]string
 }
 
 type stubContainer struct {
@@ -340,7 +341,7 @@ func (d *daemon) serve(w http.ResponseWriter, r *http.Request) {
 	case path == "/version":
 		writeJSON(w, 200, map[string]string{"Version": "27.5.1", "ApiVersion": stubAPIVersion, "MinAPIVersion": "1.24", "Os": "linux", "Arch": "amd64"})
 	case path == "/images/json" && r.Method == http.MethodGet:
-		d.imageList(w)
+		d.imageList(w, r)
 	case path == "/images/create" && r.Method == http.MethodPost:
 		d.imagePull(w, r)
 	case path == "/build" && r.Method == http.MethodPost:
@@ -413,17 +414,44 @@ func (d *daemon) imageInspect(w http.ResponseWriter, r *http.Request, ref string
 	writeJSON(w, 200, map[string]any{"Id": img.id, "RepoTags": []string{familiar(imageKey(ref))}, "Os": img.os, "Architecture": img.arch, "Variant": img.variant})
 }
 
-func (d *daemon) imageList(w http.ResponseWriter) {
+func (d *daemon) imageList(w http.ResponseWriter, r *http.Request) {
+	// The label filter (label=<key>): the built-in client sends
+	// {"label":["k"]}, the SDK {"label":{"k":true}}.
+	var labels []string
+	if f := r.URL.Query().Get("filters"); f != "" {
+		var asList map[string][]string
+		var asSet map[string]map[string]bool
+		if json.Unmarshal([]byte(f), &asList) == nil {
+			labels = asList["label"]
+		} else if json.Unmarshal([]byte(f), &asSet) == nil {
+			for l := range asSet["label"] {
+				labels = append(labels, l)
+			}
+		} else {
+			apiError(w, http.StatusBadRequest, "invalid filter %q", f)
+			return
+		}
+	}
 	d.mu.Lock()
 	byID := map[string][]string{}
+	labelsOf := map[string]map[string]string{}
 	for key, img := range d.images {
-		byID[img.id] = append(byID[img.id], familiar(key))
+		keep := true
+		for _, l := range labels {
+			if _, ok := img.labels[l]; !ok {
+				keep = false
+			}
+		}
+		if keep {
+			byID[img.id] = append(byID[img.id], familiar(key))
+			labelsOf[img.id] = img.labels
+		}
 	}
 	d.mu.Unlock()
 	out := []map[string]any{}
 	for id, refs := range byID {
 		sort.Strings(refs)
-		out = append(out, map[string]any{"Id": id, "RepoTags": refs, "Created": 0, "Size": 0, "Containers": -1})
+		out = append(out, map[string]any{"Id": id, "RepoTags": refs, "Labels": labelsOf[id], "Created": 0, "Size": 0, "Containers": -1})
 	}
 	// dockerd lists newest first, not by name: keep callers honest.
 	sort.Slice(out, func(i, j int) bool { return out[i]["Id"].(string) > out[j]["Id"].(string) })
@@ -499,6 +527,7 @@ func (d *daemon) imageBuild(w http.ResponseWriter, r *http.Request) {
 	if failMsg == "" {
 		for _, t := range rec.Tags {
 			d.putImage(t, rec.Platform)
+			d.images[imageKey(t)].labels = rec.Labels
 		}
 	}
 	d.mu.Unlock()
