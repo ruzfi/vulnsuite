@@ -199,8 +199,7 @@ gets a warning. Offline with neither present, KEV is shown as "?" and
 				kevInfo = newKEVSourceInfo(kevSrc, now)
 			}
 			if kevSrc.Stale(now) {
-				g.errorf("warning: the KEV data is %d days old (%s); refresh it with -refresh-kev or update-templates\n",
-					int(kevSrc.Age(now).Hours()/24), kevSrc)
+				g.errorf("warning: %s\n", kevStaleMessage(kevSrc, now))
 			}
 			groupSizes, err := store.Groups()
 			if err != nil {
@@ -231,7 +230,7 @@ gets a warning. Offline with neither present, KEV is shown as "?" and
 				paths, err = store.FindMany(nil, true, variants || filterAll)
 			default:
 				// The same resolver as run/build/stamp, so suite:<name> works.
-				paths, err = resolveTargets(ctx, store, args, nil, false, variants, filters{})
+				paths, err = resolveTargetsWith(ctx, store, args, nil, false, variants, filters{}, selectOpts{listing: true})
 			}
 			if err != nil {
 				return err

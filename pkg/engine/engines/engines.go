@@ -4,6 +4,7 @@ package engines
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/ruzfi/vulnsuite/pkg/engine"
 	"github.com/ruzfi/vulnsuite/pkg/engine/docker"
@@ -40,8 +41,34 @@ func New(kind, host string) (engine.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkSSH(host); err != nil {
+		return nil, err
+	}
 	if kind == API {
 		return docker.New(host)
 	}
 	return moby.New(host)
+}
+
+// checkSSH refuses an ssh:// daemon address, given as host, in DOCKER_HOST
+// or by the docker context in use: neither engine speaks the docker CLI's
+// ssh transport, and the SDK would otherwise fail with a confusing DNS error
+// on "user@host" (#173).
+func checkSSH(host string) error {
+	from := "-docker-host"
+	if host == "" {
+		ep, err := docker.ResolveEndpoint()
+		if err != nil {
+			return nil // New reports it
+		}
+		host, from = ep.Host, "DOCKER_HOST"
+		if os.Getenv("DOCKER_HOST") == "" {
+			from = "the docker context"
+		}
+	}
+	if !strings.HasPrefix(strings.ToLower(host), "ssh://") {
+		return nil
+	}
+	return fmt.Errorf("ssh:// docker hosts are not supported (%s is %s); forward the remote socket instead, e.g. "+
+		"`ssh -nNT -L /tmp/docker.sock:/var/run/docker.sock user@host` and -docker-host unix:///tmp/docker.sock", from, host)
 }

@@ -408,6 +408,10 @@ var cases = []conformanceCase{
 			{engine.ImageListOptions{Label: key}, []string{foreign, img}},
 			{engine.ImageListOptions{Label: key, RepoPrefix: "registry.example/vs/"}, []string{img}},
 			{engine.ImageListOptions{Label: "missing"}, nil},
+			// #173: Keep sees every label of the image, not only Label.
+			{engine.ImageListOptions{Label: key, Keep: func(tag string, labels map[string]string) bool {
+				return labels["other"] == "1" && labels[key] == "x"
+			}}, []string{foreign}},
 		} {
 			got, err := h.eng.ImageList(bg(t), tc.opts)
 			if err != nil {

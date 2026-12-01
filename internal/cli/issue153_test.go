@@ -36,9 +36,11 @@ func TestStampRefusesRunningTarget(t *testing.T) {
 	if code != ExitOK || json.Unmarshal([]byte(out), &rows) != nil || len(rows) != 1 || rows[0].ID != "plain-demo" {
 		t.Fatalf("the running target must survive the refused stamp: %d\n%s", code, out)
 	}
-	// -json still prints the (empty) result list.
+	// -json reports the refused target as failed (#173).
 	code, out, _ = run(t, fe, "-T", root, "-json", "stamp", "-expose", "host", "-dry-run", "-t", "plain-demo")
-	if code != ExitFail || strings.TrimSpace(out) != "[]" {
+	var res []stampResult
+	if code != ExitFail || json.Unmarshal([]byte(out), &res) != nil || len(res) != 1 || res[0].ID != "plain-demo" ||
+		res[0].Outcome != stampFailed || !strings.Contains(res[0].Detail, "already running") {
 		t.Fatalf("stamp -json over a running target: %d %q", code, out)
 	}
 	// Once it is stopped, stamp runs.

@@ -1092,6 +1092,43 @@ func (b *Builder) Publish(ctx context.Context, c *contract.Contract, state, regi
 	return pushed, nil
 }
 
+// PublishedFrom reports whether ref has the shape of a tag Publish or
+// PublishSidecar adds to an image with labels: <registry>/<id>:<tag>, with
+// <id> the image's LabelID and <tag> its LabelState (or sidecar-<LabelSidecar>
+// for a built sidecar), alone or followed by -<LabelHash>. local is the local
+// tag such an image is built as (vulnsuite/<id>:<tag>-<hash>), which a push
+// tag shares its image with.
+//
+// Labels are inherited through FROM, so an image derived from a vulnsuite
+// image, and an upstream vulnsuite image a prebuilt state runs, carry them
+// too: the shape check keeps a derived image's own tags out, and a caller
+// keeps an upstream image out by requiring local to be present.
+func PublishedFrom(ref string, labels map[string]string) (local string, ok bool) {
+	id, hash := labels[LabelID], labels[LabelHash]
+	if id == "" || hash == "" || strings.Contains(ref, "@") {
+		return "", false
+	}
+	base := labels[LabelState]
+	if sc := labels[LabelSidecar]; sc != "" {
+		base = contract.SidecarTagPrefix + sc
+	} else if base == "" || strings.HasPrefix(base, contract.SidecarTagPrefix) {
+		return "", false
+	}
+	slash := strings.LastIndex(ref, "/")
+	colon := strings.LastIndex(ref, ":")
+	if slash <= 0 || colon < slash {
+		return "", false
+	}
+	repo, tag := ref[:colon], ref[colon+1:]
+	if repo[slash+1:] != id {
+		return "", false
+	}
+	if tag != base && tag != base+"-"+hash {
+		return "", false
+	}
+	return contract.ImageRepoPrefix + "/" + id + ":" + base + "-" + hash, true
+}
+
 // PublishSidecar pushes a built sidecar's image like Publish pushes a
 // state's: tagged <registry>/<id>:sidecar-<name>-<hash> (immutable) and
 // <registry>/<id>:sidecar-<name> (moving). A sidecar that runs a prebuilt

@@ -187,11 +187,17 @@ only (pulls and pushes).`,
 			if registry != "" && !push {
 				return usageError{"-registry is only used by -push; add -push to publish the images, or drop -registry"}
 			}
+			if err := checkRegistry(registry); err != nil {
+				return err
+			}
+			if err := checkPlatform(platform); err != nil {
+				return err
+			}
 			store, err := g.Store()
 			if err != nil {
 				return err
 			}
-			cs, loadErrs, err := gatherSet(ctx, store, sel, files, all, variants, flt)
+			cs, loadErrs, err := gatherSet(ctx, store, sel, files, all, variants, flt, g.errorf)
 			if err != nil {
 				return err
 			}
@@ -315,7 +321,7 @@ only (pulls and pushes).`,
 				}
 				return fmt.Errorf("nothing to build (all targets skipped by host requirements; -ignore-requires to override)")
 			}
-			g.printf("building %d image(s) with %d worker(s)...\n", len(jobsList), jobs)
+			g.printf("building %d image(s) with %d worker(s)...\n", len(jobsList), min(jobs, len(jobsList)))
 			started := time.Now()
 			// Progress is printed as each job finishes; the results are built
 			// from ResolveAll's outcomes afterwards, so a job an interrupt
@@ -483,6 +489,42 @@ func loadErrID(err error) string {
 	return ""
 }
 
+// checkRegistry checks a -registry prefix up front (#173): the images are
+// pushed as <registry>/<id>:<tag>, so the prefix must make a valid image
+// reference with those appended, or every build would run only for the push
+// to fail.
+func checkRegistry(registry string) error {
+	if registry == "" {
+		return nil
+	}
+	probe := strings.TrimSuffix(registry, "/") + "/x:y"
+	if strings.Contains(registry, "@") || contract.CheckImageRef(probe) != nil {
+		return usageError{fmt.Sprintf("-registry %q is not a valid registry prefix: it must be a host and/or lower-case repository path such as ghcr.io/you/vulnsuite or localhost:5000/vs, with no tag or digest", registry)}
+	}
+	return nil
+}
+
+// platformRe is an os/arch[/variant] platform, as -platform takes it.
+var platformRe = regexp.MustCompile(`^[a-z0-9]+/[a-z0-9_]+(/[a-z0-9]+)?$`)
+
+// checkPlatform checks a -platform value up front (#173), so a typo is a
+// usage error instead of a failure of every build job.
+func checkPlatform(platform string) error {
+	if platform == "" || platformRe.MatchString(platform) {
+		return nil
+	}
+	return usageError{fmt.Sprintf("-platform %q must be os/arch[/variant], e.g. linux/amd64 or linux/arm64/v8", platform)}
+}
+
+// loadErrPath is the contract file behind a load error ("" when unknown).
+func loadErrPath(err error) string {
+	var le *loader.Error
+	if errors.As(err, &le) {
+		return le.Path
+	}
+	return ""
+}
+
 func defaultJobs() int {
 	n := runtime.NumCPU()
 	if n > 4 {
@@ -535,17 +577,29 @@ func indent(s, prefix string) string {
 // -- images -------------------------------------------------------------------
 
 // vulnsuiteImages lists the local tags of vulnsuite's images, sorted and
-// de-duplicated: those under the vulnsuite/ repository, and every tag of an
-// image carrying the dev.vulnsuite.id label the builder stamps, which includes
-// the registry tags build -push adds to built images and sidecars (#166). A
-// prebuilt state runs the upstream image itself: neither it nor its -push
-// tags are vulnsuite's to list or remove.
+// de-duplicated: those under the vulnsuite/ repository, and the registry tags
+// build -push adds to built images and sidecars (#166). A push tag is told by
+// its shape against the image's labels (builder.PublishedFrom), with the
+// local vulnsuite/ tag it was pushed from still present (#173): labels are
+// inherited through FROM, so neither an image a user built FROM a vulnsuite
+// image nor an upstream (prebuilt-state) image that happens to be a
+// published vulnsuite image is vulnsuite's to list or remove.
 func vulnsuiteImages(ctx context.Context, eng engine.Engine) ([]string, error) {
 	local, err := eng.ImageList(ctx, engine.ImageListOptions{RepoPrefix: contract.ImageRepoPrefix + "/"})
 	if err != nil {
 		return nil, err
 	}
-	labelled, err := eng.ImageList(ctx, engine.ImageListOptions{Label: builder.LabelID})
+	isLocal := make(map[string]bool, len(local))
+	for _, r := range local {
+		isLocal[r] = true
+	}
+	labelled, err := eng.ImageList(ctx, engine.ImageListOptions{
+		Label: builder.LabelID,
+		Keep: func(ref string, labels map[string]string) bool {
+			from, ok := builder.PublishedFrom(ref, labels)
+			return ok && isLocal[from]
+		},
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -587,10 +641,13 @@ func cmdImages() *Command {
 		Short: "list (or remove) the images vulnsuite has built locally",
 		Usage: "[-rm]",
 		Long: `Lists every local tag of a vulnsuite image: the ` + contract.ImageRepoPrefix + `/<id>:... tags build
-and run create, and every tag of an image vulnsuite built (it carries the
-` + builder.LabelID + ` label), so the <registry>/<id>:<state>[-<hash>] tags build -push
-adds to built images are listed, and removed by -rm, too. A prebuilt state runs
-the upstream image itself, which is left alone, -push tags included.`,
+and run create, and the <registry>/<id>:<state>[-<hash>] and
+<registry>/<id>:sidecar-<name>[-<hash>] tags build -push adds to them: a tag of
+that shape whose image carries the matching ` + builder.LabelID + ` (and .state/.sidecar,
+.hash) labels, while its local ` + contract.ImageRepoPrefix + `/ tag is still present. These are
+listed, and removed by -rm, too. Images you built FROM a vulnsuite image
+inherit its labels but are left alone, and so is the upstream image a prebuilt
+state runs, -push tags included.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&rm, "rm", false, "remove every vulnsuite image tag (local and the registry tags of build -push)")
 		},
@@ -606,7 +663,7 @@ the upstream image itself, which is left alone, -push tags included.`,
 			refs := []string{}
 			removed, failed := []string{}, []rmFailure{}
 			defer func() {
-				if !g.JSON {
+				if !g.JSON || isUsage(retErr) {
 					return
 				}
 				var v any = refs

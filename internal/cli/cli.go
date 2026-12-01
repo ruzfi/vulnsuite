@@ -41,6 +41,14 @@ type usageError struct{ msg string }
 
 func (e usageError) Error() string { return e.msg }
 
+// isUsage reports whether err is (or wraps) a usage error. A command that
+// fails with one prints nothing on stdout, -json included (#173): the
+// deferred -json emits check it.
+func isUsage(err error) bool {
+	var ue usageError
+	return errors.As(err, &ue)
+}
+
 // Command is one subcommand.
 type Command struct {
 	Name    string
