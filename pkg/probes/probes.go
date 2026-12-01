@@ -124,6 +124,19 @@ type Result struct {
 	// Attempts is each attempt of a sequence probe, in order (nil for the
 	// other kinds).
 	Attempts []SequenceAttempt `json:"attempts,omitempty"`
+	// RestartSeeds is the outcome of each seed step a sequence probe reran
+	// when it restarted the target after its last attempt (#171).
+	RestartSeeds []SeedResult `json:"restart_seeds,omitempty"`
+}
+
+// SeedResult is the outcome of one seed step.
+type SeedResult struct {
+	Run      string `json:"run"`
+	OK       bool   `json:"ok"`
+	Skipped  bool   `json:"skipped,omitempty"`
+	ExitCode int    `json:"exit_code"`
+	Error    string `json:"error,omitempty"`
+	Output   string `json:"output,omitempty"` // tail of the output, on failure
 }
 
 // Sequence attempt outcomes.
@@ -147,8 +160,10 @@ type SequenceAttempt struct {
 	Detail  string `json:"detail"`
 	// Restarted is set when the target had exited and was started again
 	// before this attempt.
-	Restarted bool          `json:"restarted,omitempty"`
-	Elapsed   time.Duration `json:"elapsed"`
+	Restarted bool `json:"restarted,omitempty"`
+	// Seeds is the outcome of each seed step rerun after that restart (#171).
+	Seeds   []SeedResult  `json:"seeds,omitempty"`
+	Elapsed time.Duration `json:"elapsed"`
 }
 
 // connError marks a probe failure as a transport failure: the target could not
@@ -601,11 +616,18 @@ func runTCP(ctx context.Context, s *contract.TCPProbe, t Target) (bool, string, 
 	// connection does not make the port open. #151: only host mode
 	// (PortMap set) dials a port proxy; elsewhere the connection reaches the
 	// container itself, so an accept means something listens, even if it
-	// closes at once (a tcpwrapped service).
+	// closes at once (a tcpwrapped service). #171: through a proxy the check
+	// always watches the full ListenerGrace, as WaitForPort does: a shorter
+	// watch (a tiny timeout) ends before the proxy closes and reads that
+	// silence as a listener. Elsewhere it only collects an early banner.
 	var early []byte
 	listening := err == nil
 	if listening {
-		early, listening = checkListener(conn, min(ListenerGrace, timeout))
+		grace := min(ListenerGrace, timeout)
+		if t.PortMap != nil {
+			grace = ListenerGrace
+		}
+		early, listening = checkListener(conn, grace)
 		listening = listening || t.PortMap == nil
 	}
 	if s.Closed {
@@ -863,7 +885,8 @@ func checkListener(conn net.Conn, grace time.Duration) ([]byte, bool) {
 // as refused, since the address answers but nothing listens yet. Elsewhere
 // (#157) the connection reaches the target itself, so an accept means
 // something listens even if it closes at once (a tcpwrapped service), the
-// same rule as a tcp probe.
+// same rule as a tcp probe. Through a port proxy it may take up to one
+// ListenerGrace longer than timeout.
 func Reachability(host string, port int, timeout time.Duration, proxied bool) Reach {
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), timeout)
 	if err == nil {
@@ -871,7 +894,8 @@ func Reachability(host string, port int, timeout time.Duration, proxied bool) Re
 		if !proxied {
 			return Open
 		}
-		if _, ok := checkListener(conn, min(ListenerGrace, timeout)); !ok {
+		// #171: the full ListenerGrace whatever the timeout, as WaitForPort.
+		if _, ok := checkListener(conn, ListenerGrace); !ok {
 			return Refused
 		}
 		return Open

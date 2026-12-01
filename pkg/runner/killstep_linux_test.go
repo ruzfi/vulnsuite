@@ -90,3 +90,81 @@ func TestKillStepScriptKillsProcessTree(t *testing.T) {
 		})
 	}
 }
+
+// #171: the wrapped command runs in the foreground, so it ignores no signal
+// a plain sh -c does not (a background job of sh ignores SIGINT and SIGQUIT),
+// with setsid and without it.
+func TestTrackStepPIDKeepsSignals(t *testing.T) {
+	if _, err := os.Stat("/proc/self/status"); err != nil {
+		t.Skip("needs /proc (Linux)")
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	const cmd = `grep -E '^Sig(Ign|Blk|Cgt):' /proc/self/status`
+	plain, err := exec.Command(sh, "-c", cmd).Output()
+	if err != nil || !strings.Contains(string(plain), "SigIgn:") {
+		t.Fatalf("plain: %v %q", err, plain)
+	}
+	for _, setsid := range []bool{true, false} {
+		w := trackStepPID(cmd, filepath.Join(t.TempDir(), "step.pid"))
+		if !setsid {
+			w = strings.Replace(w, "command -v setsid", "command -v no-such-setsid", 1)
+		}
+		got, err := exec.Command(sh, "-c", w).Output()
+		if err != nil {
+			t.Fatalf("setsid=%v: %v", setsid, err)
+		}
+		if string(got) != string(plain) {
+			t.Errorf("setsid=%v: wrapped\n%s\nwant plain\n%s", setsid, got, plain)
+		}
+	}
+}
+
+// #171: when the PID file cannot be written, the PID goes to /dev/shm and
+// the kill still finds the step there.
+func TestTrackStepPIDFallbackKill(t *testing.T) {
+	if _, err := os.Stat("/proc/self/status"); err != nil {
+		t.Skip("needs /proc (Linux)")
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	pidFile := filepath.Join(t.TempDir(), "missing", filepath.Base(stepPIDFile()))
+	fallback := stepPIDFallback(pidFile)
+	if f, err := os.Create(fallback); err != nil {
+		t.Skipf("/dev/shm not writable: %v", err)
+	} else {
+		_ = f.Close()
+		_ = os.Remove(fallback)
+	}
+	run := exec.Command(sh, "-c", trackStepPID("sleep 300", pidFile))
+	if err := run.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = run.Wait(); close(done) }()
+	for start := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(fallback); err == nil {
+			break
+		}
+		if time.Since(start) > 5*time.Second {
+			_ = run.Process.Kill()
+			t.Fatal("no PID file in /dev/shm")
+		}
+	}
+	if out, err := exec.Command(sh, "-c", killStepScript(pidFile)).CombinedOutput(); err != nil {
+		t.Fatalf("kill: %v %s", err, out)
+	}
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		_ = run.Process.Kill()
+		t.Fatal("the step was not killed through the fallback PID file")
+	}
+	if _, err := os.Stat(fallback); err == nil {
+		t.Errorf("fallback PID file left behind")
+	}
+}

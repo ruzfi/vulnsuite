@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -109,10 +110,10 @@ func (x *sequenceExec) run(ctx context.Context, s *contract.SequenceProbe) probe
 		if ctx.Err() != nil {
 			break
 		}
-		restarted, note := false, ""
+		restarted, seeds := false, []SeedResult(nil)
 		if i > 1 {
 			var err error
-			if restarted, note, err = x.ensureRunning(ctx); err != nil {
+			if restarted, seeds, err = x.ensureRunning(ctx); err != nil {
 				// No later attempt can run either.
 				for j := i; j <= n; j++ {
 					attempts = append(attempts, probes.SequenceAttempt{Attempt: j, Outcome: probes.OutcomeNotReached, Detail: err.Error()})
@@ -122,8 +123,8 @@ func (x *sequenceExec) run(ctx context.Context, s *contract.SequenceProbe) probe
 			}
 		}
 		a := x.attempt(ctx, s, i)
-		a.Restarted = restarted
-		if note != "" {
+		a.Restarted, a.Seeds = restarted, seeds
+		if note := restartSeedNote(seeds); note != "" {
 			a.Detail += "; " + note
 		}
 		attempts = append(attempts, a)
@@ -150,17 +151,19 @@ func (x *sequenceExec) run(ctx context.Context, s *contract.SequenceProbe) probe
 	// unpaused and running. The attempt that hit may have killed it
 	// (halt_on_error=1). A target that does not come back is reported here
 	// and, through h.Ready, fails the run as not ready.
+	var restartSeeds []SeedResult
 	if len(attempts) > 0 && ctx.Err() == nil {
-		if restarted, note, err := x.ensureRunning(ctx); err != nil {
+		if restarted, seeds, err := x.ensureRunning(ctx); err != nil {
 			detail += "; afterwards " + err.Error()
 		} else if restarted {
 			detail += "; the target was restarted afterwards"
-			if note != "" {
+			if note := restartSeedNote(seeds); note != "" {
 				detail += "; " + note
 			}
+			restartSeeds = seeds
 		}
 	}
-	return probes.Result{OK: ok, Detail: detail, Attempts: attempts}
+	return probes.Result{OK: ok, Detail: detail, Attempts: attempts, RestartSeeds: restartSeeds}
 }
 
 // sequenceDetail renders the probe's one-line detail: the tally, then every
@@ -286,18 +289,19 @@ func octalMode(m fs.FileMode) string {
 // ready with Run's readiness timeout, and runs the state's seed steps again,
 // as Run does. A target still running is watched for exitSettle first, in
 // case it is on its way down. It reports whether it restarted the target;
-// note says which seed step failed after the restart (not an error: a seed
-// that is not idempotent may fail on state the target kept on disk).
-func (x *sequenceExec) ensureRunning(ctx context.Context) (restarted bool, note string, err error) {
+// seeds is the outcome of the seed steps rerun after the restart; one that
+// failed is not an error (a seed that is not idempotent may fail on state the
+// target kept on disk), see restartSeedNote.
+func (x *sequenceExec) ensureRunning(ctx context.Context) (restarted bool, seeds []SeedResult, err error) {
 	if err := x.unpauseIfPaused(ctx); err != nil {
-		return false, "", err
+		return false, nil, err
 	}
 	var det *engine.ContainerDetail
 	deadline := time.Now().Add(exitSettle)
 	for {
 		var err error
 		if det, err = x.r.Engine.ContainerInspect(ctx, x.h.Container); err != nil {
-			return false, "", fmt.Errorf("the target is gone: %v", err)
+			return false, nil, fmt.Errorf("the target is gone: %v", err)
 		}
 		if !det.Running || !time.Now().Before(deadline) || ctx.Err() != nil {
 			break
@@ -305,25 +309,31 @@ func (x *sequenceExec) ensureRunning(ctx context.Context) (restarted bool, note 
 		sleepCtx(ctx, min(exitPoll, time.Until(deadline)))
 	}
 	if det.Running {
-		return false, "", nil
+		return false, nil, nil
 	}
 	code := det.ExitCode
 	if err := x.r.Engine.ContainerStart(ctx, x.h.Container); err != nil {
-		return false, "", fmt.Errorf("the target exited with code %d and could not be started again: %v", code, err)
+		return false, nil, fmt.Errorf("the target exited with code %d and could not be started again: %v", code, err)
 	}
 	x.r.refreshAddress(ctx, x.h)
 	x.r.awaitReady(ctx, x.c, x.h, x.h.readyTimeout)
 	if !x.h.Ready {
-		return true, "", fmt.Errorf("the target exited with code %d and was not ready after a restart: %s", code, x.h.ReadyDetail)
+		return true, nil, fmt.Errorf("the target exited with code %d and was not ready after a restart: %s", code, x.h.ReadyDetail)
 	}
 	if x.st != nil {
-		for _, res := range x.r.runSeeds(ctx, x.st, x.h) {
-			if !res.OK {
-				return true, fmt.Sprintf("seed step %q failed after the restart: %s", res.Run, res.Error), nil
-			}
+		seeds = x.r.runSeeds(ctx, x.st, x.h)
+	}
+	return true, seeds, nil
+}
+
+// restartSeedNote says which seed step failed after a restart, or "".
+func restartSeedNote(seeds []SeedResult) string {
+	for _, res := range seeds {
+		if !res.OK {
+			return fmt.Sprintf("seed step %q failed after the restart: %s", res.Run, res.Error)
 		}
 	}
-	return true, "", nil
+	return ""
 }
 
 // unpauseIfPaused unpauses a target an earlier attempt left paused (an
@@ -696,31 +706,48 @@ func stepPIDFile() string {
 	return "/tmp/.vulnsuite-step-" + hex.EncodeToString(b[:])
 }
 
+// stepPIDFallback is where trackStepPID writes the PID file when pidFile
+// cannot be written (#171: /tmp missing, read-only, or not writable by the
+// user the step runs as).
+func stepPIDFallback(pidFile string) string {
+	return "/dev/shm/" + path.Base(pidFile)
+}
+
 // trackStepPID wraps an exec step's command so that its PID is in pidFile
-// while it runs (and the file is gone once it ended), for killStep. The
-// command still runs under sh -c with the same output and exit code.
+// (or, failing that, in stepPIDFallback(pidFile)) while it runs, and the file
+// is gone once it ended, for killStep. The command still runs under sh -c
+// with the same output and exit code. When neither file can be written the
+// kill is a no-op, and the write's error stays out of the output (#171).
 //
-// #146: when the image has setsid, the command runs in a session (and so a
+// #171: the command runs in the foreground. A background job of a
+// non-interactive sh ignores SIGINT and SIGQUIT, and the command (and every
+// daemon it starts) would inherit that. So an inner sh writes its own PID and
+// execs sh -c with the command, which keeps that PID.
+//
+// #146: when the image has setsid, the inner sh runs in a session (and so a
 // process group) of its own, and the file marks it with "g" so killStep can
-// kill the whole group. A background job of a non-interactive sh is never a
-// group leader, so setsid execs in place and $! is the group's ID.
+// kill the whole group. A child of a non-interactive sh is never a group
+// leader, so setsid execs in place (it neither forks nor returns early) and
+// the PID is the group's ID.
 func trackStepPID(command, pidFile string) string {
-	f, c := shellQuote(pidFile), shellQuote(command)
+	f, s, c := shellQuote(pidFile), shellQuote(stepPIDFallback(pidFile)), shellQuote(command)
 	// #151: the command goes into the wrapper once, in a variable: one
 	// argument is capped at 128 KiB on Linux, so a step of 64-128 KiB put in
 	// twice would fail with "argument list too long".
-	return fmt.Sprintf(`c=%s; if command -v setsid >/dev/null 2>&1; then setsid sh -c "$c" & p=$!; g=g; else sh -c "$c" & p=$!; g=; fi; `+
-		`echo "$p $g" > %s; wait "$p"; rc=$?; rm -f %s; exit "$rc"`, c, f, f)
+	return fmt.Sprintf(`c=%s; f=%s; s=%s; if command -v setsid >/dev/null 2>&1; then x=setsid; g=g; else x=; g=; fi; `+
+		`$x sh -c '{ echo "$$ $4" >"$2"; } 2>/dev/null || { echo "$$ $4" >"$3"; } 2>/dev/null; exec sh -c "$1"' sh "$c" "$f" "$s" "$g"; `+
+		`rc=$?; rm -f "$f" "$s" 2>/dev/null; exit "$rc"`, c, f, s)
 }
 
 // killStepScript kills the process tree of the step whose PID file is
-// pidFile. POSIX sh builtins plus /proc only (busybox works): it stops the
-// step and every descendant found by walking /proc/<pid>/status PPid lines,
-// so nothing forks or reparents while it looks, then kills the step's process
-// group (when setsid made one) and every process it found.
+// pidFile (or its fallback, see trackStepPID). POSIX sh builtins plus /proc
+// only (busybox works): it stops the step and every descendant found by
+// walking /proc/<pid>/status PPid lines, so nothing forks or reparents while
+// it looks, then kills the step's process group (when setsid made one) and
+// every process it found.
 func killStepScript(pidFile string) string {
-	f := shellQuote(pidFile)
-	return fmt.Sprintf(`[ -r %s ] || exit 0; read -r p g < %s; rm -f %s; [ -n "$p" ] || exit 0; `+
+	f, s := shellQuote(pidFile), shellQuote(stepPIDFallback(pidFile))
+	return fmt.Sprintf(`f=%s; [ -r "$f" ] || f=%s; [ -r "$f" ] || exit 0; read -r p g < "$f"; rm -f "$f"; [ -n "$p" ] || exit 0; `+
 		`kill -s STOP "$p" 2>/dev/null; t=" $p "; n=1; `+
 		`while [ "$n" = 1 ]; do n=0; for s in /proc/[0-9]*/status; do `+
 		`c=${s#/proc/}; c=${c%%/status}; case "$t" in *" $c "*) continue;; esac; `+
@@ -728,7 +755,7 @@ func killStepScript(pidFile string) string {
 		`case "$t" in *" $pp "*) t="$t$c "; kill -s STOP "$c" 2>/dev/null; n=1;; esac; `+
 		`done; done; `+
 		`[ "$g" = g ] && kill -s KILL -- "-$p" 2>/dev/null; `+
-		`for c in $t; do kill -s KILL "$c" 2>/dev/null; done; exit 0`, f, f, f)
+		`for c in $t; do kill -s KILL "$c" 2>/dev/null; done; exit 0`, f, s)
 }
 
 // killStep kills an exec step that may still be running, with its whole
