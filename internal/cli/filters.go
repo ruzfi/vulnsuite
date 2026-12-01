@@ -68,6 +68,18 @@ func (f *filters) active() bool {
 // needsKEV reports whether evaluating the filter requires the KEV catalog.
 func (f *filters) needsKEV() bool { return f.onlyKEV || f.noKEV }
 
+// checkRefreshKEV is the selection-side rule for -refresh-kev (run, build,
+// stamp and their -f / suite filter lines): the catalog is only read to
+// evaluate -kev/-no-kev, so -refresh-kev without either would be silently
+// ignored. It is a usage error instead (#166). list is exempt: it always
+// reads the catalog to fill its KEV column.
+func (f *filters) checkRefreshKEV() error {
+	if f.refreshKEV && !f.needsKEV() {
+		return usageError{"-refresh-kev only refreshes the catalog that -kev/-no-kev filter on; add -kev or -no-kev, or use `vulnsuite list -refresh-kev` to refresh the cache"}
+	}
+	return nil
+}
+
 // goarches are the GOARCH values -arch accepts (go tool dist list); any other
 // value is a typo (amd46) that would match only arch-agnostic templates.
 var goarches = []string{"386", "amd64", "arm", "arm64", "loong64", "mips", "mips64", "mips64le", "mipsle",

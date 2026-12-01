@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -164,7 +165,7 @@ gets a warning. Offline with neither present, KEV is shown as "?" and
 			fs.BoolVar(&variants, "variants", false, "expand variant groups to all members (default: collapse each group to its primary)")
 			fs.BoolVar(&runnable, "runnable", false, "only templates whose requires the current daemon meets (asks the daemon; see `vulnsuite host`)")
 		},
-		Run: func(ctx context.Context, g *Global, fs *flag.FlagSet, args []string) error {
+		Run: func(ctx context.Context, g *Global, fs *flag.FlagSet, args []string) (retErr error) {
 			if err := f.validate(); err != nil {
 				return err
 			}
@@ -235,6 +236,17 @@ gets a warning. Offline with neither present, KEV is shown as "?" and
 			if err != nil {
 				return err
 			}
+			// Once the selection is resolved, -json prints the rows (and []
+			// when -runnable cannot reach the engine) on every non-usage
+			// error too, so a pipeline always gets a document (#166).
+			rows := []listRow{} // -json prints [] (not null) when nothing matches
+			emitted := false
+			defer func() {
+				var ue usageError
+				if g.JSON && !emitted && !errors.As(retErr, &ue) {
+					retErr = errors.Join(retErr, g.emitJSON(rows))
+				}
+			}()
 			// -runnable preflights each template's requires against the
 			// daemon, as run does (CPU flags read once, only if needed).
 			var pf *preflighter
@@ -250,7 +262,6 @@ gets a warning. Offline with neither present, KEV is shown as "?" and
 				pf = &preflighter{ctx: ctx, g: g, eng: eng, host: host}
 			}
 			hidden := 0
-			rows := []listRow{} // -json prints [] (not null) when nothing matches
 			unloadable := 0
 			for _, p := range paths {
 				c, err := store.Load(p)
@@ -303,6 +314,7 @@ gets a warning. Offline with neither present, KEV is shown as "?" and
 				return fmt.Errorf("%d template(s) failed to load; see `vulnsuite validate`", unloadable)
 			}
 			if g.JSON {
+				emitted = true
 				if err := g.emitJSON(rows); err != nil {
 					return err
 				}
@@ -482,7 +494,7 @@ func cmdValidate() *Command {
 	return &Command{
 		Name:  "validate",
 		Short: "validate template contracts (structure + semantic lint)",
-		Usage: "[-t SELECTOR]... [-all] [-strict] [-allow-unpinned]",
+		Usage: "[-t SELECTOR]... [-all] [-strict] [-allow-unpinned] [-nuclei-templates DIR] [-nmap-scripts DIR]",
 		Flags: func(fs *flag.FlagSet) {
 			fs.Var(&sel, "t", "template selector or suite:<name> (repeatable); default: every template")
 			fs.BoolVar(&all, "all", false, "validate every template (the default when no -t is given)")

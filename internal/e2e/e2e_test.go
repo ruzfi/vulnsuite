@@ -17,6 +17,7 @@ import (
 
 	"github.com/ruzfi/vulnsuite/pkg/builder"
 	"github.com/ruzfi/vulnsuite/pkg/contract"
+	"github.com/ruzfi/vulnsuite/pkg/engine"
 	"github.com/ruzfi/vulnsuite/pkg/engine/engines"
 	"github.com/ruzfi/vulnsuite/pkg/loader"
 	"github.com/ruzfi/vulnsuite/pkg/runner"
@@ -276,7 +277,7 @@ func endToEnd(t *testing.T, kind string) {
 	if err == nil {
 		t.Fatalf("exec on a missing container should fail, got %d %q", code, out)
 	}
-	imgs, err := eng.ImageList(ctx, contract.ImageRepoPrefix+"/")
+	imgs, err := eng.ImageList(ctx, engine.ImageListOptions{RepoPrefix: contract.ImageRepoPrefix + "/"})
 	if err != nil || len(imgs) < 4 {
 		t.Fatalf("image list: %v %v", err, imgs)
 	}

@@ -112,6 +112,31 @@ type HostBinding struct {
 	Port int
 }
 
+// ImageListOptions selects images for Engine.ImageList. Both conditions
+// apply (AND); a zero value lists every tagged image. Untagged images
+// (<none>:<none>) are never listed.
+type ImageListOptions struct {
+	// RepoPrefix keeps the references whose repository starts with it.
+	RepoPrefix string
+	// Label keeps only images that carry this label key, with any value
+	// (the daemon's label=<key> filter).
+	Label string
+}
+
+// Match reports whether a tag of an image with labels passes opts. Engines
+// that filter on the daemon side use it to re-check the result.
+func (o ImageListOptions) Match(tag string, labels map[string]string) bool {
+	if tag == "" || tag == "<none>:<none>" || !strings.HasPrefix(tag, o.RepoPrefix) {
+		return false
+	}
+	if o.Label != "" {
+		if _, ok := labels[o.Label]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // LabelManaged marks containers and networks vulnsuite created. A network
 // without it is never removed by vulnsuite.
 const LabelManaged = "dev.vulnsuite.managed"
@@ -180,8 +205,8 @@ type Engine interface {
 	ImagePush(ctx context.Context, ref string, out io.Writer) error
 	// ImageRemove deletes an image (force untags even when containers use it).
 	ImageRemove(ctx context.Context, ref string, force bool) error
-	// ImageList lists image references (repo:tag) matching a repository prefix.
-	ImageList(ctx context.Context, repoPrefix string) ([]string, error)
+	// ImageList lists the image references (repo:tag) opts selects.
+	ImageList(ctx context.Context, opts ImageListOptions) ([]string, error)
 
 	ContainerCreate(ctx context.Context, spec ContainerSpec) (id string, err error)
 	ContainerStart(ctx context.Context, idOrName string) error

@@ -110,6 +110,9 @@ func (r *resolver) addFile(path string) error {
 		if l.args != nil {
 			f, err := parseFilterLine(l.args)
 			if err == nil {
+				err = f.checkRefreshKEV()
+			}
+			if err == nil {
 				err = checkCategory(r.store, f.category)
 			}
 			if err != nil {
@@ -187,6 +190,9 @@ func parseFilterLine(tokens []string) (filters, error) {
 // (#36); `list <filter>` selects the same set. A template that fails to load
 // while filtering is included, so its load error surfaces to the caller.
 func resolveTargets(ctx context.Context, store *loader.Store, sel, files []string, all, variants bool, cliFilters filters) ([]string, error) {
+	if err := cliFilters.checkRefreshKEV(); err != nil {
+		return nil, err
+	}
 	if !all && len(sel) == 0 && len(files) == 0 && !cliFilters.active() {
 		return nil, usageError{"pass -t <selector>, -f <file>, a filter (e.g. -class misconfig), or -all"}
 	}

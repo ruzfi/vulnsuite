@@ -810,7 +810,7 @@ func cmdPS() *Command {
 	return &Command{
 		Name:  "ps",
 		Short: "show running targets (id, state, ip)",
-		Usage: "",
+		Usage: "[-network N]",
 		Flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&network, "network", runner.DefaultNetwork, "internal network name")
 		},
@@ -865,7 +865,7 @@ func cmdTargets() *Command {
 	return &Command{
 		Name:  "targets",
 		Short: "print the running targets' scannable URLs (right port per template)",
-		Usage: "[-file FILE] [-by ip|alias|host]",
+		Usage: "[-file FILE] [-by auto|ip|alias|host] [-network N]",
 		Long: `Reads each running container's address and its template's real port, so the
 list is always correct for what is up. Scan exactly these instead of sweeping
 the subnet. Non-HTTP targets come out as host:port for network templates.`,
