@@ -149,8 +149,8 @@ func TestAliasLabelTooLong(t *testing.T) {
 	id := "php-8.2-cve-2026-109618-multipart-rce-version-upgrade-patch"
 	c := parse(t, strings.Replace(base, "id: lint-demo", "id: "+id, 1))
 	fs := v.Check(c)
-	if rules(fs)["alias-label-too-long"] != Error {
-		t.Fatalf("alias-label-too-long expected: %v", fs)
+	if rules(fs)["alias-label-too-long"] != Warning {
+		t.Fatalf("alias-label-too-long warning expected: %v", fs)
 	}
 	var msgs []string
 	for _, f := range fs {
@@ -166,14 +166,18 @@ func TestAliasLabelTooLong(t *testing.T) {
 	long := strings.Repeat("a", 70)
 	c = parse(t, strings.Replace(strings.Replace(base, "id: lint-demo", "id: "+long, 1),
 		"healthcheck:", "sidecars: [ { name: db, image: redis:7 } ], healthcheck:", 1))
-	n := 0
+	n, errs := 0, 0
 	for _, f := range v.Check(c) {
 		if f.Rule == "alias-label-too-long" {
 			n++
+			if f.Level == Error {
+				errs++
+			}
 		}
 	}
-	if n != 3 {
-		t.Fatalf("want the id and both state aliases flagged, got %d", n)
+	// Only the bare id (how sidecars reach the target) is an error.
+	if n != 3 || errs != 1 {
+		t.Fatalf("want the id and both state aliases flagged, 1 as error; got %d, %d errors", n, errs)
 	}
 }
 

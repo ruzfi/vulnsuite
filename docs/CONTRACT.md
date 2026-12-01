@@ -577,7 +577,7 @@ rather than failed; use `-expose host` or scan from a container.
 | `group-multi-category` | warning | a group spans more than one product surface |
 | `group-divergent-refs` | warning | members of a group cite differing `vuln_refs` |
 | `no-ports` | error | `service` declares no ports |
-| `alias-label-too-long` | error | a network alias of the target (`<id>-<state>`, and the bare `<id>` when there are sidecars) has a DNS label (the text between dots) longer than 63 characters, so it cannot be resolved; shorten the id |
+| `alias-label-too-long` | error / warning | a network alias of the target has a DNS label (the text between dots) longer than 63 characters, so it cannot be resolved; shorten the id. An error for the bare `<id>` when there are sidecars (they reach the target by it), a warning for the `<id>-<state>` scanner alias |
 | `undeclared-port` | warning | `healthcheck.tcp.port` or a verify probe's (or `sequence` step's) `port` is not declared in `service.ports` (usually a typo; a `tcp` probe with `closed: true` is exempt) |
 | `shadowed-contract` | warning | the template folder holds a second contract file (`contract.yaml`, `contract.yml`, `template.yaml`); only the first is loaded |
 | `no-patched`, `no-verify`, `weak-verify`, `identical-states` | warning | the template proves less than it could (`identical-states`: vulnerable and patched have the same image, build inputs, command, sidecar images and seed) |

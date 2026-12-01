@@ -655,17 +655,26 @@ func (v *Validator) ports(c *contract.Contract) []Finding {
 // may be up to 80 characters and a dot in it ("php-8.2-...") splits the
 // labels (#165). Sidecar names are bounded when the contract is parsed.
 func (v *Validator) aliases(c *contract.Contract) []Finding {
-	var names []string
+	// The bare <id> is how sidecars reach the target, so an unresolvable one
+	// breaks the template: error. The <id>-<state> alias is only the
+	// scanner-facing name in internal mode, and scanners mostly use the
+	// container IP: warning, so existing templates keep validating.
+	type alias struct {
+		name  string
+		level Level
+	}
+	var names []alias
 	if len(c.Service.Sidecars) > 0 {
-		names = append(names, c.ID())
+		names = append(names, alias{c.ID(), Error})
 	}
 	for _, state := range c.DeclaredStates() {
-		names = append(names, contract.TargetAlias(c.ID(), state))
+		names = append(names, alias{contract.TargetAlias(c.ID(), state), Warning})
 	}
 	var out []Finding
-	for _, n := range names {
+	for _, a := range names {
+		n := a.name
 		if l := contract.LongDNSLabel(n); l != "" {
-			out = append(out, Finding{Error, c.ID(), "alias-label-too-long",
+			out = append(out, Finding{a.level, c.ID(), "alias-label-too-long",
 				fmt.Sprintf("network alias %s has a %d-character DNS label %q (at most %d), so it cannot be resolved; shorten the id",
 					n, len(l), l, contract.MaxDNSLabel)})
 		}
