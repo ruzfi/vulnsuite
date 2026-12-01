@@ -252,12 +252,17 @@ func TestSidecarBuildRejected(t *testing.T) {
 	}
 	long := strings.Repeat("a", maxSidecarName+1)
 	doc := strings.Replace(sidecarBuildHead, "name: driver, build: SIDECAR", "name: "+long+", build: { context: d }", 1)
-	if _, err := Parse([]byte(doc)); err == nil || !strings.Contains(err.Error(), "at most 100") {
+	if _, err := Parse([]byte(doc)); err == nil || !strings.Contains(err.Error(), "at most 63") {
 		t.Errorf("a long built sidecar name: %v", err)
 	}
-	// The same long name is fine on an image sidecar, as it always was.
+	// An image sidecar's name is its network alias too, so it has the same
+	// DNS-label bound (#165).
 	doc = strings.Replace(sidecarBuildHead, "name: driver, build: SIDECAR", "name: "+long+", image: busybox", 1)
-	if _, err := Parse([]byte(doc)); err != nil {
+	if _, err := Parse([]byte(doc)); err == nil || !strings.Contains(err.Error(), "at most 63") {
 		t.Errorf("a long image sidecar name: %v", err)
+	}
+	doc = strings.Replace(sidecarBuildHead, "name: driver, build: SIDECAR", "name: "+long[1:]+", image: busybox", 1)
+	if _, err := Parse([]byte(doc)); err != nil {
+		t.Errorf("a 63-character image sidecar name: %v", err)
 	}
 }

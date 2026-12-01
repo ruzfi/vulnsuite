@@ -230,10 +230,17 @@ func holdsKept(dir string, keep map[string]bool) bool {
 // character in effect where the lines end up.
 //
 // Every value is template-controlled, so nothing may break out of its line:
+// the base reference is re-checked against Docker's reference grammar (#165),
 // dest is re-checked (a plain path, no whitespace or shell metacharacters),
 // env keys/values may not contain control characters, and values are quoted
 // with $ escaped so they are baked literally.
 func overlayDockerfile(baseRef string, overlays []overlayEntry, env map[string]string, esc rune) (string, error) {
+	// "" is bakeEnv's call, which drops the FROM line.
+	if baseRef != "" {
+		if err := contract.CheckImageRef(baseRef); err != nil {
+			return "", fmt.Errorf("base image: %w", err)
+		}
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "FROM %s\n", baseRef)
 	for _, o := range overlays {
