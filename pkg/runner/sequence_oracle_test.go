@@ -181,6 +181,17 @@ func TestSequenceRestartUsesReadyTimeoutAndReseeds(t *testing.T) {
 	if seeds != 1 {
 		t.Errorf("%d seed steps ran after a failed one, want 1", seeds)
 	}
+	// #171: the rerun seeds are in the structured result too, for -json.
+	ss := r.Attempts[1].Seeds
+	if len(ss) == 0 || ss[0].Run != "/seed users" || ss[0].OK || ss[0].ExitCode != 9 || ss[0].Output != "user exists" {
+		t.Errorf("attempt 2 seeds %+v, want the failed /seed users", ss)
+	}
+	if len(ss) > 1 && !ss[1].Skipped {
+		t.Errorf("a seed after the failed one was not skipped: %+v", ss)
+	}
+	if r.Attempts[0].Seeds != nil {
+		t.Errorf("attempt 1 (no restart) has seeds: %+v", r.Attempts[0].Seeds)
+	}
 }
 
 // untracked returns the command trackStepPID wrapped, or cmd itself when it
@@ -194,21 +205,17 @@ func untracked(cmd string) string {
 
 // untrackStepPID returns the command trackStepPID wrapped, or ok false.
 func untrackStepPID(wrapped string) (command, pidFile string, ok bool) {
-	const pre, mid = "c='", "'; if command -v setsid >/dev/null 2>&1; then setsid sh -c \"$c\" & p=$!; g=g; else sh -c \"$c\""
+	const pre, mid = "c='", "'; f='"
 	rest, found := strings.CutPrefix(wrapped, pre)
 	if !found {
 		return "", "", false
 	}
-	end := strings.Index(rest, mid)
+	end := strings.LastIndex(rest, mid)
 	if end < 0 {
 		return "", "", false
 	}
 	command = strings.ReplaceAll(rest[:end], `'\''`, "'")
-	_, tail, found := strings.Cut(rest, `echo "$p $g" > '`)
-	if !found {
-		return "", "", false
-	}
-	pidFile, _, _ = strings.Cut(tail, "'")
+	pidFile, _, _ = strings.Cut(rest[end+len(mid):], "'")
 	return command, pidFile, trackStepPID(command, pidFile) == wrapped
 }
 
@@ -347,6 +354,35 @@ func TestTrackStepPIDShell(t *testing.T) {
 	_ = run.Wait()
 	if time.Since(start) > 10*time.Second {
 		t.Fatal("the command was not killed")
+	}
+}
+
+// #171 item 3: a PID file that cannot be written (here its directory is
+// missing; in a container, a read-only or missing /tmp) keeps its error out
+// of the command's output, and the output and exit code are the command's.
+func TestTrackStepPIDUnwritable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs sh")
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	pidFile := filepath.Join(t.TempDir(), "missing", filepath.Base(stepPIDFile()))
+	out, err := exec.Command(sh, "-c", trackStepPID("echo ok; exit 4", pidFile)).CombinedOutput()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 4 {
+		t.Fatalf("exit: %v", err)
+	}
+	if string(out) != "ok\n" {
+		t.Errorf("output %q, want %q", out, "ok\n")
+	}
+	if _, err := os.Stat(stepPIDFallback(pidFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("fallback PID file left behind: %v", err)
+	}
+	// The kill of such a step is a quiet no-op.
+	if out, err := exec.Command(sh, "-c", killStepScript(pidFile)).CombinedOutput(); err != nil || len(out) != 0 {
+		t.Errorf("kill: %v %q", err, out)
 	}
 }
 

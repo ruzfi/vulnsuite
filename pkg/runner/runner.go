@@ -190,15 +190,9 @@ type Handle struct {
 	readyTimeout time.Duration
 }
 
-// SeedResult is the outcome of one seed step.
-type SeedResult struct {
-	Run      string `json:"run"`
-	OK       bool   `json:"ok"`
-	Skipped  bool   `json:"skipped,omitempty"`
-	ExitCode int    `json:"exit_code"`
-	Error    string `json:"error,omitempty"`
-	Output   string `json:"output,omitempty"` // tail of the output, on failure
-}
+// SeedResult is the outcome of one seed step. It lives in probes since a
+// sequence probe records the seed steps it reran after a restart (#171).
+type SeedResult = probes.SeedResult
 
 // Problem returns why this target must not be handed out (not ready, a seed
 // step failed, or verify failed), or "" when nothing is wrong. Verify that was

@@ -357,7 +357,9 @@ there is no proxy, so such a connection means something listens (a
 tcpwrapped service counts as open). A server that greets the client, or one
 that waits for the client to speak first, counts as open. A `tcp` probe with
 neither `send` nor `banner_matches` does not wait for a banner: once the port
-counts as open it passes, after at most 300ms.
+counts as open it passes, after at most 300ms. In host mode that 300ms
+watch is never cut short by a smaller probe `timeout`, so a probe with
+`timeout: 0.05` still tells the proxy from a listener.
 
 The `net` probe runs an ordered send/expect dialogue over a single TCP connection (optionally TLS), for multi-step protocols -- FTP SITE commands, SMTP, line protocols -- that a one-shot `tcp` probe cannot express. Each step optionally sends bytes, then reads the response and asserts `expect` (regex must match) and/or `expect_absent`. A response is read across TCP segments: reading stops once `expect` matches, after `read` bytes (1-65536, default 4096; to send without reading a response, write `no_read: true` rather than `read: 0`), when the server closes, after 500ms without more data, or at the probe timeout. So a multi-line reply (`220-Welcome` then `220 ready`) is judged whole and none of it leaks into the next step. A `tcp` probe reads its banner the same way, up to `banner_matches`. The connection is TLS when `tls: true` is set or when the probed port is declared `protocol: https` (the primary port when `port` is left out); a dialogue with any other port, e.g. SMTP on 25 of an https target, stays plain.
 
@@ -451,7 +453,7 @@ attempt `timeout`:
 
 | Step | At run time |
 | --- | --- |
-| `exec` | in the target, or in the sidecar `container` of the same state. Default `expect_exit` 0 and `timeout` 30 s, as for an `exec` probe. A step that fails while still running (its timeout, the attempt timeout, the freeze cap) is killed with its whole process tree, so a pipeline or background job cannot finish during the next attempt: in its own process group when the image has `setsid`, otherwise by walking `/proc` |
+| `exec` | in the target, or in the sidecar `container` of the same state. Default `expect_exit` 0 and `timeout` 30 s, as for an `exec` probe. A step that fails while still running (its timeout, the attempt timeout, the freeze cap) is killed with its whole process tree, so a pipeline or background job cannot finish during the next attempt: in its own process group when the image has `setsid`, otherwise by walking `/proc`. The step still runs in the foreground of `sh -c`, with the same output, exit code and signal dispositions as a plain `sh -c` (SIGINT and SIGQUIT are not ignored, so a daemon it starts can be stopped with them); its PID is kept in `/tmp`, or in `/dev/shm` when `/tmp` is not writable, and when neither is the kill is skipped without anything added to the output. Seeds and `exec` probes run the same way |
 | `freeze` / `resume` | `docker pause` / `unpause` of the target container, never a sidecar |
 | `sleep` | waits, cut short by the attempt timeout |
 | `http`, `tcp`, `net` | against the same address the other probes use. When this machine cannot reach the target (internal mode on Docker Desktop, macvlan, a remote daemon's loopback) the step cannot run and the attempt is not reached, with the same explanation as skipped network probes |
@@ -485,7 +487,10 @@ sequence: 1/2 hits (min 1): #1 not reached: driver: exec "/trigger.py setup" -> 
 
 `-json` carries the same per attempt in the probe's `attempts` (`attempt`,
 `outcome` = `hit`, `pass`, `not_reached` or `fail`, `detail`, `restarted`,
-`elapsed`).
+`seeds`, `elapsed`). `seeds` lists the seed steps rerun after a restart
+before that attempt, in the same form as the run's own `seeds`; those rerun
+after the restart that follows the last attempt are in the probe's
+`restart_seeds`.
 
 The core guarantees:
 
@@ -503,7 +508,7 @@ The core guarantees:
   as for the first start) and its `seed` steps run again before the next
   attempt; the attempt shows `(target restarted)`. A seed step that fails
   after a restart is noted in the attempt's detail (`seed step "..." failed
-  after the restart`) but does not stop the sequence: a seed that is not
+  after the restart`) and in its `-json` `seeds` but does not stop the sequence: a seed that is not
   idempotent may fail on state the target kept on disk. A target that cannot be started again makes the
   remaining attempts not reached. The same check runs once more after the
   last attempt, so later verify probes and your scanner find the target up
