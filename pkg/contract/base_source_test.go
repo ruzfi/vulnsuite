@@ -16,9 +16,12 @@ func sourceDoc(t *testing.T, repo, commit string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The file's patched state names an image, which a source base does not
-	// allow; drop it so the document is valid apart from repo and commit.
-	s := strings.Replace(string(data), "    image: httpd:2.4.51\n", "", 1)
+	// A Windows checkout may give the file CRLF line endings; normalise them
+	// so the edits below match. The file's patched state names an image,
+	// which a source base does not allow; drop it so the document is valid
+	// apart from repo and commit.
+	s := strings.ReplaceAll(string(data), "\r\n", "\n")
+	s = strings.Replace(s, "    image: httpd:2.4.51\n", "", 1)
 	s = regexp.MustCompile(`(?m)^  repo: .*$`).ReplaceAllLiteralString(s, "  repo: "+strconv.Quote(repo))
 	s = regexp.MustCompile(`(?m)^  commit: .*$`).ReplaceAllLiteralString(s, "  commit: "+strconv.Quote(commit))
 	return []byte(s)
