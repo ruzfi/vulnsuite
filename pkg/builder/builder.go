@@ -502,6 +502,10 @@ func bakeEnv(mc *buildContext, dockerfile string, env map[string]string) error {
 	if len(env) == 0 {
 		return nil
 	}
+	// The cleaned name, as readFile and addOverlays use, so "./Dockerfile"
+	// replaces the context's "Dockerfile" instead of adding a second tar
+	// entry for it (#172). A ".." stays and is refused by readFile.
+	dockerfile = path.Clean(filepath.ToSlash(dockerfile))
 	f, ok, err := mc.readFile(dockerfile)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", dockerfile, err)
@@ -599,7 +603,13 @@ func patchFallbackArgs(dir, patch string) []string {
 	if abs, err := filepath.Abs(patch); err == nil {
 		patch = abs
 	}
-	return []string{"-p1", "--forward", "--batch", "--directory=" + dir, "--input=" + patch, "--"}
+	// --no-backup-if-mismatch: a hunk applied with fuzz or offset would
+	// otherwise leave <file>.orig next to the file, and the copy it patches
+	// becomes the build context (#172). --reject-file=- discards rejected
+	// hunks instead of writing <file>.rej there (the build fails then
+	// anyway). Both are GNU patch options, the only patch this runs.
+	return []string{"-p1", "--forward", "--batch", "--no-backup-if-mismatch", "--reject-file=-",
+		"--directory=" + dir, "--input=" + patch, "--"}
 }
 
 // isGNUPatch reports whether the patch on PATH is GNU patch.
@@ -832,8 +842,45 @@ var gitHardening = []string{
 	"GIT_PROTOCOL_FROM_USER=0",
 }
 
+// gitTransportVars are the only GIT_* variables a source clone and checkout
+// inherit (#172): they choose how git reaches the remote (ssh command, CA
+// bundle, proxy command) and cannot point git at another repository, index or
+// work tree. Everything else is dropped: GIT_DIR, GIT_WORK_TREE,
+// GIT_INDEX_FILE, GIT_OBJECT_DIRECTORY, ... (exported by a git hook, `git
+// bisect run` or a script) would make the checkout rewrite the caller's own
+// repository, and GIT_CONFIG_* / GIT_CONFIG_PARAMETERS can set any config
+// (core.worktree, hooks). GIT_SSL_NO_VERIFY is not kept either: disabling TLS
+// verification must be a deliberate http.sslVerify in the user's gitconfig,
+// which is still read, as are its http.proxy, core.sshCommand and
+// http.sslCAInfo. The http_proxy/https_proxy/no_proxy variables are not
+// GIT_* and pass unchanged.
+var gitTransportVars = map[string]bool{
+	"GIT_SSH":              true,
+	"GIT_SSH_COMMAND":      true,
+	"GIT_SSH_VARIANT":      true,
+	"GIT_SSL_CAINFO":       true,
+	"GIT_SSL_CAPATH":       true,
+	"GIT_PROXY_COMMAND":    true,
+	"GIT_PROXY_SSL_CAINFO": true,
+}
+
+// sourceGitEnv is the inherited environment of a source clone or checkout:
+// the caller's, without GIT_* variables other than gitTransportVars.
+func sourceGitEnv(env []string) []string {
+	out := withoutGitVars(env)
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		if gitTransportVars[strings.ToUpper(k)] {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+// gitEnv runs git for a source checkout: sourceGitEnv plus gitHardening, then
+// env.
 func (b *Builder) gitEnv(ctx context.Context, dir string, timeout time.Duration, env []string, args ...string) (string, error) {
-	full := append(append(os.Environ(), gitHardening...), env...)
+	full := append(append(sourceGitEnv(os.Environ()), gitHardening...), env...)
 	return b.runGit(ctx, dir, timeout, full, args...)
 }
 
