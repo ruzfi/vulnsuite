@@ -177,18 +177,25 @@ func (c *Client) ImageRemove(ctx context.Context, ref string, force bool) error 
 	return err
 }
 
-// ImageList lists repo:tag references whose repository starts with repoPrefix.
-func (c *Client) ImageList(ctx context.Context, repoPrefix string) ([]string, error) {
-	var imgs []struct {
-		RepoTags []string `json:"RepoTags"`
+// ImageList lists the repo:tag references opts selects. A label is filtered
+// by the daemon and the result re-checked.
+func (c *Client) ImageList(ctx context.Context, opts engine.ImageListOptions) ([]string, error) {
+	q := url.Values{}
+	if opts.Label != "" {
+		f, _ := json.Marshal(map[string][]string{"label": {opts.Label}})
+		q.Set("filters", string(f))
 	}
-	if err := c.doJSON(ctx, http.MethodGet, "/images/json", nil, nil, &imgs); err != nil {
+	var imgs []struct {
+		RepoTags []string          `json:"RepoTags"`
+		Labels   map[string]string `json:"Labels"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/images/json", q, nil, &imgs); err != nil {
 		return nil, err
 	}
 	var out []string
 	for _, im := range imgs {
 		for _, t := range im.RepoTags {
-			if strings.HasPrefix(t, repoPrefix) {
+			if opts.Match(t, im.Labels) {
 				out = append(out, t)
 			}
 		}

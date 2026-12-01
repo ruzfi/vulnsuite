@@ -384,13 +384,63 @@ var cases = []conformanceCase{
 		for _, r := range []string{img, imgB, foreign} {
 			h.seedImage(r, "")
 		}
-		got, err := h.eng.ImageList(bg(t), "registry.example/vs/")
+		got, err := h.eng.ImageList(bg(t), engine.ImageListOptions{RepoPrefix: "registry.example/vs/"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		sort.Strings(got)
 		if want := []string{img, imgB}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("ImageList = %v, want %v", got, want)
+		}
+	}},
+	// #166: images -rm selects vulnsuite's images by their label, so every
+	// engine filters labels alike: by key, any value, ANDed with the prefix.
+	{"image_list_label", func(t *testing.T, h *harness) {
+		const key = "dev.vulnsuite.id"
+		h.seedLabelledImage(img, map[string]string{key: "app"})
+		h.seedImage(imgB, "")
+		h.seedLabelledImage(foreign, map[string]string{key: "x", "other": "1"})
+		h.seedLabelledImage("registry.example/vs/plain:1", map[string]string{"other": "1"})
+		for _, tc := range []struct {
+			opts engine.ImageListOptions
+			want []string
+		}{
+			{engine.ImageListOptions{Label: key}, []string{foreign, img}},
+			{engine.ImageListOptions{Label: key, RepoPrefix: "registry.example/vs/"}, []string{img}},
+			{engine.ImageListOptions{Label: "missing"}, nil},
+		} {
+			got, err := h.eng.ImageList(bg(t), tc.opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sort.Strings(got)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("ImageList(%+v) = %v, want %v", tc.opts, got, tc.want)
+			}
+		}
+	}},
+	// A build's labels are on the image, so a tag of it carries them too.
+	{"image_list_label_follows_build_and_tag", func(t *testing.T, h *harness) {
+		const key = "dev.vulnsuite.id"
+		err := h.eng.ImageBuild(bg(t), engine.BuildOptions{
+			Context: tarOf(t, map[string]string{"Dockerfile": "FROM scratch\n"}),
+			Tags:    []string{img},
+			Labels:  map[string]string{key: "app"},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.eng.ImageTag(bg(t), img, foreign); err != nil {
+			t.Fatal(err)
+		}
+		h.seedImage(imgB, "")
+		got, err := h.eng.ImageList(bg(t), engine.ImageListOptions{Label: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sort.Strings(got)
+		if want := []string{foreign, img}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("ImageList(label) = %v, want %v", got, want)
 		}
 	}},
 
@@ -1002,7 +1052,7 @@ var cases = []conformanceCase{
 			"ImageTag":    func() error { return h.eng.ImageTag(ctx, img, imgB) },
 			"ImagePush":   func() error { return h.eng.ImagePush(ctx, img, nil) },
 			"ImageRemove": func() error { return h.eng.ImageRemove(ctx, img, true) },
-			"ImageList":   func() error { _, err := h.eng.ImageList(ctx, ""); return err },
+			"ImageList":   func() error { _, err := h.eng.ImageList(ctx, engine.ImageListOptions{}); return err },
 			"ContainerCreate": func() error {
 				_, err := h.eng.ContainerCreate(ctx, engine.ContainerSpec{Name: "vs-c", Image: img})
 				return err

@@ -99,6 +99,23 @@ func (h *harness) seedImage(ref, platform string) {
 	h.d.addImage(ref, platform)
 }
 
+// seedLabelledImage stores ref as an image built with labels (as a
+// vulnsuite build would leave it).
+func (h *harness) seedLabelledImage(ref string, labels map[string]string) {
+	if h.f != nil {
+		h.f.Images[ref] = true
+		if h.f.ImageLabels == nil {
+			h.f.ImageLabels = map[string]map[string]string{}
+		}
+		h.f.ImageLabels[ref] = labels
+		return
+	}
+	h.d.mu.Lock()
+	defer h.d.mu.Unlock()
+	h.d.putImage(ref, "")
+	h.d.images[imageKey(ref)].labels = labels
+}
+
 // seedNetwork creates a network out of band (as an earlier run would have)
 // and returns its id.
 func (h *harness) seedNetwork(spec engine.NetworkSpec) string {

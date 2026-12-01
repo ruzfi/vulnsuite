@@ -75,13 +75,17 @@ type Fake struct {
 	// ImagePlatforms records the platform an image was pulled or built for
 	// ("" or absent = engine default, which satisfies any platform).
 	ImagePlatforms map[string]string
-	Builds         []Build
-	Pulls          []string
-	Pushes         []string
-	Tagged         [][2]string
-	Containers     map[string]*Container
-	Networks       map[string]engine.NetworkSpec
-	Execs          []string
+	// ImageLabels holds the labels of each image ref: set by ImageBuild
+	// from its options, carried over by ImageTag (a tag is the same image),
+	// read by ImageList's label filter. A pulled image has none.
+	ImageLabels map[string]map[string]string
+	Builds      []Build
+	Pulls       []string
+	Pushes      []string
+	Tagged      [][2]string
+	Containers  map[string]*Container
+	Networks    map[string]engine.NetworkSpec
+	Execs       []string
 	// ExecTimeouts holds the timeout of each recorded exec, parallel to Execs.
 	ExecTimeouts []time.Duration
 	// Calls logs, in order, every successful ContainerPause ("pause <c>"),
@@ -271,6 +275,7 @@ func (f *Fake) ImagePull(ctx context.Context, ref, platform string, out io.Write
 	f.Pulls = append(f.Pulls, ref)
 	f.Images[ref] = true
 	f.setPlatform(ref, platform)
+	f.setLabels(ref, nil) // a pulled image replaces the tag, labels and all
 	if out != nil {
 		fmt.Fprintf(out, "pulled %s\n", ref)
 	}
@@ -318,6 +323,7 @@ func (f *Fake) ImageBuild(ctx context.Context, opts engine.BuildOptions, out io.
 	for _, t := range opts.Tags {
 		f.Images[t] = true
 		f.setPlatform(t, opts.Platform)
+		f.setLabels(t, opts.Labels)
 	}
 	if out != nil {
 		fmt.Fprintf(out, "Successfully tagged %s\n", strings.Join(opts.Tags, ","))
@@ -337,6 +343,7 @@ func (f *Fake) ImageTag(ctx context.Context, source, target string) error {
 	}
 	f.Images[target] = true
 	f.setPlatform(target, f.ImagePlatforms[key])
+	f.setLabels(target, f.ImageLabels[key])
 	f.Tagged = append(f.Tagged, [2]string{source, target})
 	return nil
 }
@@ -369,25 +376,44 @@ func (f *Fake) ImageRemove(ctx context.Context, ref string, _ bool) error {
 	for key, ok := f.image(ref); ok; key, ok = f.image(ref) {
 		delete(f.Images, key)
 		delete(f.ImagePlatforms, key)
+		delete(f.ImageLabels, key)
 	}
 	delete(f.Images, ref)
 	return nil
 }
 
-func (f *Fake) ImageList(ctx context.Context, prefix string) ([]string, error) {
+// ImageList lists the refs opts selects, filtering labels as the daemon's
+// label=<key> filter does.
+func (f *Fake) ImageList(ctx context.Context, opts engine.ImageListOptions) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []string
-	for ref := range f.Images {
-		if strings.HasPrefix(ref, prefix) {
+	for ref, ok := range f.Images {
+		if ok && opts.Match(ref, f.ImageLabels[ref]) {
 			out = append(out, ref)
 		}
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// setLabels records ref's labels (none clears them). Callers hold f.mu.
+func (f *Fake) setLabels(ref string, labels map[string]string) {
+	if len(labels) == 0 {
+		delete(f.ImageLabels, ref)
+		return
+	}
+	if f.ImageLabels == nil {
+		f.ImageLabels = map[string]map[string]string{}
+	}
+	cp := make(map[string]string, len(labels))
+	for k, v := range labels {
+		cp[k] = v
+	}
+	f.ImageLabels[ref] = cp
 }
 
 func (f *Fake) ContainerCreate(ctx context.Context, spec engine.ContainerSpec) (string, error) {

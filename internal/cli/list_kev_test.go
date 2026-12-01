@@ -16,6 +16,7 @@ func kevRoot(t *testing.T, ver string) (root, cacheFile string) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	t.Setenv("LocalAppData", filepath.Join(home, "AppData", "Local")) // os.UserCacheDir on Windows
 	cacheDir, err := os.UserCacheDir()
 	if err != nil {
 		t.Fatal(err)
