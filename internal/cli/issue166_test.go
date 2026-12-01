@@ -86,15 +86,10 @@ func TestRefreshKEVNeedsKEVFilter(t *testing.T) {
 			}
 		}
 	}
-	// list keeps -refresh-kev alone: it fills the KEV column. A failed
-	// fetch is not a usage error.
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	t.Setenv("HTTPS_PROXY", closedPort(t))
-	t.Setenv("NO_PROXY", "")
-	if code, _, errOut := run(t, nil, "-T", root, "list", "-refresh-kev"); code == ExitUsage {
-		t.Fatalf("list -refresh-kev: usage error %s", errOut)
-	}
+	// list keeps -refresh-kev alone (it fills the KEV column). It is not run
+	// here: the CLI has no feed override, so it would fetch the live CISA
+	// feed (net/http reads HTTPS_PROXY once per process) and, on Windows,
+	// write the real user cache.
 }
 
 // #166 item 3: build -j below 1 is a usage error.
