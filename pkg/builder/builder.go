@@ -550,16 +550,23 @@ func (b *Builder) applyPatch(ctx context.Context, dir, patch string) error {
 	if err := patchStaysInTree(patch); err != nil {
 		return fmt.Errorf("apply %s: %w", filepath.Base(patch), err)
 	}
-	// git apply resolves the patch's paths against the repository containing
-	// the working directory. cmd.Dir is already dir; capping repository
-	// discovery at dir keeps a copied build context (which is not itself a
-	// repository) from being read as part of an enclosing one, such as a
-	// TMPDIR inside a checkout. Without --unsafe-paths, git apply refuses
-	// absolute paths, ".." and writes beyond a symlink.
+	// git apply runs against a fresh, empty repository (isolatedGitEnv),
+	// never one git would discover at or above dir: a template's build
+	// context can carry a bare-repository layout (HEAD, config, objects/,
+	// refs/) or a .git directory whose config defines a filter or another
+	// command git would run on the host (GHSA-36h8-r6vm-j29c), and a TMPDIR
+	// inside a checkout must not make the enclosing repository apply. With
+	// GIT_WORK_TREE=dir and cmd.Dir=dir, the patch's paths are relative to
+	// dir. Without --unsafe-paths, git apply refuses absolute paths, ".."
+	// and writes beyond a symlink.
 	// lfOnly: the context is built into a Linux image, so a Windows host's
 	// git must not write the patched lines with CRLF.
-	ceiling := "GIT_CEILING_DIRECTORIES=" + filepath.Dir(dir)
-	out, err := b.gitEnv(ctx, dir, 2*time.Minute, []string{ceiling}, append(append([]string{}, lfOnly...), "apply", "--", patch)...)
+	env, cleanup, err := b.isolatedGitEnv(ctx, dir)
+	if err != nil {
+		return fmt.Errorf("apply %s: %w", filepath.Base(patch), err)
+	}
+	defer cleanup()
+	out, err := b.runGit(ctx, dir, 2*time.Minute, env, append(append([]string{}, lfOnly...), "apply", "--", patch)...)
 	if err == nil {
 		return nil
 	}
@@ -757,7 +764,81 @@ func (b *Builder) git(ctx context.Context, dir string, timeout time.Duration, ar
 	return b.gitEnv(ctx, dir, timeout, nil, args...)
 }
 
+// isolatedGitEnv creates an empty bare repository in a new temporary
+// directory (never inside dir) and returns the complete environment that
+// makes git use it with dir as the work tree, plus a cleanup that removes
+// it. Nothing git reads from the repository then comes from the template: no
+// config (filter drivers, core.fsmonitor, core.hooksPath, ...), no
+// info/attributes, no hooks. Inherited GIT_* variables are dropped, and the
+// system and global config are not read (the global one is an empty file),
+// so a filter driver the user defined (git-lfs, ...) cannot be triggered by
+// a .gitattributes in the context either; git apply needs none of them.
+func (b *Builder) isolatedGitEnv(ctx context.Context, dir string) ([]string, func(), error) {
+	tmp, err := os.MkdirTemp("", "vulnsuite-git-")
+	if err != nil {
+		return nil, nil, err
+	}
+	cleanup := func() { os.RemoveAll(tmp) }
+	global := filepath.Join(tmp, "gitconfig")
+	if err := os.WriteFile(global, nil, 0o600); err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	gitDir := filepath.Join(tmp, "repo.git")
+	base := append(withoutGitVars(os.Environ()), gitHardening...)
+	base = append(base,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL="+global,
+		"GIT_ATTR_NOSYSTEM=1",
+		"GIT_DIR="+gitDir,
+	)
+	// --template= copies no hooks or info/ files from a template directory.
+	if out, err := b.runGit(ctx, tmp, time.Minute, base, "init", "--bare", "--quiet", "--template="); err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("git init: %s", tail(out))
+	}
+	env := append(base,
+		"GIT_WORK_TREE="+absDir,
+		"GIT_CEILING_DIRECTORIES="+filepath.Dir(absDir),
+	)
+	return env, cleanup, nil
+}
+
+// withoutGitVars returns env without any GIT_* variable, so none inherited
+// from the caller (GIT_INDEX_FILE, GIT_CONFIG_PARAMETERS, ...) points git
+// elsewhere.
+func withoutGitVars(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if !strings.HasPrefix(strings.ToUpper(kv), "GIT_") {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+// gitHardening is set for every git command: templates are untrusted.
+// Restrict git to network transports (no ext::/fd:: which execute arbitrary
+// commands, no local file:: side effects) and never prompt for credentials
+// on the host.
+var gitHardening = []string{
+	"GIT_ALLOW_PROTOCOL=https:http:git:ssh",
+	"GIT_TERMINAL_PROMPT=0",
+	"GIT_PROTOCOL_FROM_USER=0",
+}
+
 func (b *Builder) gitEnv(ctx context.Context, dir string, timeout time.Duration, env []string, args ...string) (string, error) {
+	full := append(append(os.Environ(), gitHardening...), env...)
+	return b.runGit(ctx, dir, timeout, full, args...)
+}
+
+// runGit runs b.Git in dir with exactly the environment env.
+func (b *Builder) runGit(ctx context.Context, dir string, timeout time.Duration, env []string, args ...string) (string, error) {
 	git := b.Git
 	if git == "" {
 		git = "git"
@@ -771,15 +852,7 @@ func (b *Builder) gitEnv(ctx context.Context, dir string, timeout time.Duration,
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	// Templates are untrusted. Restrict git to network transports (no ext::/
-	// fd:: which execute arbitrary commands, no local file:: side effects) and
-	// never prompt for credentials on the host.
-	cmd.Env = append(os.Environ(),
-		"GIT_ALLOW_PROTOCOL=https:http:git:ssh",
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_PROTOCOL_FROM_USER=0",
-	)
-	cmd.Env = append(cmd.Env, env...)
+	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -840,7 +913,8 @@ func modeOf(mode string) (int64, error) {
 	return m, nil
 }
 
-// copyTree copies a build context so a patch can be applied to it. Symlinks
+// copyTree copies a build context so a patch can be applied to it, without
+// any .git directory (as walkTree and contract.hashTree). Symlinks
 // are copied as symlinks (never followed: they may point outside the folder).
 // Permission bits are kept (the context's tar headers carry them) rather than
 // left to the umask; only owner rwx is added to directories, so the patch can
@@ -849,6 +923,13 @@ func copyTree(src, dst string) error {
 	return filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
+		}
+		// No .git directory, at any depth, is copied: walkTree and
+		// contract.hashTree leave it out too, so the copy, the context sent
+		// and the content hash agree, and git never finds it beside the
+		// patched files.
+		if info.IsDir() && info.Name() == ".git" && p != src {
+			return filepath.SkipDir
 		}
 		rel, _ := filepath.Rel(src, p)
 		target := filepath.Join(dst, rel)
