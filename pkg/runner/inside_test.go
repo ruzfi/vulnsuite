@@ -144,7 +144,7 @@ func TestUnreachableTargetRunsExecProbes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fe := enginetest.New()
 			fe.ExecFn = func(_, cmd string) (int, string, error) {
-				if cmd == "cat /etc/shadow" {
+				if untracked(cmd) == "cat /etc/shadow" {
 					return 0, tc.out, nil
 				}
 				return 0, "", nil // the in-container healthcheck

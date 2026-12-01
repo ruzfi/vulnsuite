@@ -119,6 +119,7 @@ func TestSequenceRestartUsesReadyTimeoutAndReseeds(t *testing.T) {
 	failSeed := false
 	health := f.fe.ExecFn
 	f.fe.ExecFn = func(container, cmd string) (int, string, error) {
+		cmd = untracked(cmd)
 		if strings.Contains(cmd, "/proc/net/tcp") {
 			mu.Lock()
 			wait := time.Now().Before(notListeningUntil)
@@ -180,6 +181,15 @@ func TestSequenceRestartUsesReadyTimeoutAndReseeds(t *testing.T) {
 	if seeds != 1 {
 		t.Errorf("%d seed steps ran after a failed one, want 1", seeds)
 	}
+}
+
+// untracked returns the command trackStepPID wrapped, or cmd itself when it
+// is not wrapped (#164: seeds and exec probes are wrapped too).
+func untracked(cmd string) string {
+	if orig, _, ok := untrackStepPID(cmd); ok {
+		return orig
+	}
+	return cmd
 }
 
 // untrackStepPID returns the command trackStepPID wrapped, or ok false.

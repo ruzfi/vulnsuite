@@ -901,7 +901,11 @@ func isConnRefused(err error) bool {
 // WaitForPort polls until something listens on host:port or the deadline
 // passes. proxied is as for Reachability: through a port proxy, a connection
 // accepted and closed at once does not count (see checkListener); elsewhere
-// any accepted connection does. No attempt runs past the deadline.
+// any accepted connection does. No dial runs past the deadline. Through a port
+// proxy the listener check after a dial always watches the full ListenerGrace
+// (#164): a shorter watch near the deadline times out before the proxy closes
+// its accepted connection and would read that silence as a listener. So the
+// wait overruns the deadline by at most one ListenerGrace.
 func WaitForPort(ctx context.Context, host string, port int, timeout time.Duration, proxied bool) bool {
 	deadline := time.Now().Add(timeout)
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
@@ -915,7 +919,7 @@ func WaitForPort(ctx context.Context, host string, port int, timeout time.Durati
 		if err == nil {
 			ok := true
 			if proxied {
-				_, ok = checkListener(conn, min(ListenerGrace, max(time.Until(deadline), time.Millisecond)))
+				_, ok = checkListener(conn, ListenerGrace)
 			}
 			conn.Close()
 			if ok {

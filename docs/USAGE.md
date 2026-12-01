@@ -447,8 +447,9 @@ the URLs it prints work from the scanner's machine; a port bound to all
 interfaces (`-bind 0.0.0.0`) is reported as `127.0.0.1`.
 
 Flags that belong to another exposure mode are usage errors (exit 2) rather
-than being ignored: `-bind` outside `host` mode, and `-parent`, `-ip`,
-`-subnet` or `-gateway` outside `macvlan` mode.
+than being ignored: `-bind` outside `host` mode, `-network` and `-no-egress`
+outside `internal` mode, and `-parent`, `-ip`, `-subnet` or `-gateway`
+outside `macvlan` mode.
 
 A template may publish more than one port: the primary is always published, and
 any port marked `publish: true` in the contract is published alongside it and
@@ -459,7 +460,8 @@ then reports skipped (not verified) unless another probe fails. `-host-port` pin
 published ports get a free host port assigned by the Docker daemon (on its own
 machine, so this works with a remote daemon too), all reported by `ps`, `targets` and
 `-targets-file`. A `-host-port-map` key that is not a port the target publishes
-is a usage error:
+is a usage error, and so is a `-host-port-map` entry for the primary port next
+to `-host-port` (both would pin the same port; use one):
 
 ```bash
 vulnsuite run -t <target> -expose host \
