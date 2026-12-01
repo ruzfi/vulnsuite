@@ -75,17 +75,22 @@ type Fake struct {
 	// ImagePlatforms records the platform an image was pulled or built for
 	// ("" or absent = engine default, which satisfies any platform).
 	ImagePlatforms map[string]string
-	// ImageLabels holds the labels of each image ref: set by ImageBuild
-	// from its options, carried over by ImageTag (a tag is the same image),
-	// read by ImageList's label filter. A pulled image has none.
+	// ImageLabels holds the labels of each image ref, read by ImageList's
+	// label filter. As in Docker, labels follow the image config: ImageBuild
+	// sets the final FROM image's labels (when it is a local image) overlaid
+	// with its options' labels, ImageTag carries them over (a tag is the same
+	// image), and ImagePull sets the pulled image's, from RegistryLabels.
 	ImageLabels map[string]map[string]string
-	Builds      []Build
-	Pulls       []string
-	Pushes      []string
-	Tagged      [][2]string
-	Containers  map[string]*Container
-	Networks    map[string]engine.NetworkSpec
-	Execs       []string
+	// RegistryLabels holds the labels of the images the fake registry
+	// serves, by ref: what ImagePull gives the pulled tag (none when absent).
+	RegistryLabels map[string]map[string]string
+	Builds         []Build
+	Pulls          []string
+	Pushes         []string
+	Tagged         [][2]string
+	Containers     map[string]*Container
+	Networks       map[string]engine.NetworkSpec
+	Execs          []string
 	// ExecTimeouts holds the timeout of each recorded exec, parallel to Execs.
 	ExecTimeouts []time.Duration
 	// Calls logs, in order, every successful ContainerPause ("pause <c>"),
@@ -237,6 +242,46 @@ func dockerfileIn(files map[string]string, name string) bool {
 	return false
 }
 
+// finalFrom returns the image the last FROM line of the build's Dockerfile
+// names ("" when there is none, or it names an earlier stage or scratch).
+// Flags such as --platform are skipped; build args are not expanded.
+func finalFrom(files map[string]string, name string) string {
+	clean := func(p string) string { return strings.TrimPrefix(path.Clean("/"+p), "/") }
+	want := clean(name)
+	if name == "" {
+		want = "Dockerfile"
+	}
+	var df string
+	for f, data := range files {
+		if clean(f) == want {
+			df = data
+		}
+	}
+	var from string
+	stages := map[string]bool{}
+	for _, line := range strings.Split(df, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || !strings.EqualFold(fields[0], "FROM") {
+			continue
+		}
+		fields = fields[1:]
+		for len(fields) > 0 && strings.HasPrefix(fields[0], "--") {
+			fields = fields[1:]
+		}
+		if len(fields) == 0 {
+			continue
+		}
+		from = fields[0]
+		if len(fields) >= 3 && strings.EqualFold(fields[1], "AS") {
+			stages[strings.ToLower(fields[2])] = true
+		}
+	}
+	if from == "scratch" || stages[strings.ToLower(from)] {
+		return ""
+	}
+	return from
+}
+
 // platformOK reports whether the image ref satisfies platform.
 func (f *Fake) platformOK(ref, platform string) bool {
 	have := f.ImagePlatforms[ref]
@@ -275,7 +320,8 @@ func (f *Fake) ImagePull(ctx context.Context, ref, platform string, out io.Write
 	f.Pulls = append(f.Pulls, ref)
 	f.Images[ref] = true
 	f.setPlatform(ref, platform)
-	f.setLabels(ref, nil) // a pulled image replaces the tag, labels and all
+	// A pulled image replaces the tag, labels and all.
+	f.setLabels(ref, f.RegistryLabels[ref])
 	if out != nil {
 		fmt.Fprintf(out, "pulled %s\n", ref)
 	}
@@ -320,10 +366,21 @@ func (f *Fake) ImageBuild(ctx context.Context, opts engine.BuildOptions, out io.
 		}
 		return fmt.Errorf("%s", f.FailBuild)
 	}
+	// The image inherits its final base's labels, as Docker's do through
+	// FROM; the build's own labels override them.
+	labels := map[string]string{}
+	if base, ok := f.image(finalFrom(files, opts.Dockerfile)); ok && base != "" {
+		for k, v := range f.ImageLabels[base] {
+			labels[k] = v
+		}
+	}
+	for k, v := range opts.Labels {
+		labels[k] = v
+	}
 	for _, t := range opts.Tags {
 		f.Images[t] = true
 		f.setPlatform(t, opts.Platform)
-		f.setLabels(t, opts.Labels)
+		f.setLabels(t, labels)
 	}
 	if out != nil {
 		fmt.Fprintf(out, "Successfully tagged %s\n", strings.Join(opts.Tags, ","))

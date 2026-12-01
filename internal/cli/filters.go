@@ -212,11 +212,18 @@ func (f *filters) match(store *loader.Store, c *contract.Contract, path string, 
 
 // resolveKEVFor resolves the CISA KEV catalog when a filter needs it, returning
 // the set and whether it is known. When no filter needs KEV it is a no-op.
-func resolveKEVFor(ctx context.Context, store *loader.Store, need, refresh bool) (kev.Set, bool, error) {
+//
+// With warn set, data older than kev.StaleAfter is warned about, as list
+// does (#173), and so are the catalog's non-fatal problems.
+func resolveKEVFor(ctx context.Context, store *loader.Store, need, refresh bool, warn func(format string, args ...any)) (kev.Set, bool, error) {
 	if !need {
 		return kev.Set{}, false, nil
 	}
-	set, src, err := kev.Resolve(ctx, kev.Options{TemplatesDir: store.Root, Refresh: refresh})
+	opts := kev.Options{TemplatesDir: store.Root, Refresh: refresh}
+	if warn != nil {
+		opts.Warn = func(msg string) { warn("warning: %s\n", msg) }
+	}
+	set, src, err := kev.Resolve(ctx, opts)
 	if err != nil {
 		return kev.Set{}, false, err
 	}
@@ -224,5 +231,14 @@ func resolveKEVFor(ctx context.Context, store *loader.Store, need, refresh bool)
 	if !known {
 		return kev.Set{}, false, fmt.Errorf("cannot filter by KEV: catalog unavailable (offline and no cache). Run with -refresh-kev, or point -templates at a checkout with data/cisa-kev.txt")
 	}
+	if now := time.Now(); warn != nil && src.Stale(now) {
+		warn("warning: %s\n", kevStaleMessage(src, now))
+	}
 	return set, true, nil
+}
+
+// kevStaleMessage says the KEV data src is stale at now.
+func kevStaleMessage(src kev.Source, now time.Time) string {
+	return fmt.Sprintf("the KEV data is %d days old (%s); refresh it with -refresh-kev or update-templates",
+		int(src.Age(now).Hours()/24), src)
 }

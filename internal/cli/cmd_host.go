@@ -83,7 +83,7 @@ type hostJSON struct {
 // hostJSONError returns err, first printing {"error": ...} under -json so
 // stdout stays valid JSON when the daemon is unreachable.
 func (g *Global) hostJSONError(err error) error {
-	if g.JSON && err != nil {
+	if g.JSON && err != nil && !isUsage(err) {
 		return errors.Join(err, g.emitJSON(hostJSON{Error: err.Error()}))
 	}
 	return err

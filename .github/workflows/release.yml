@@ -5,33 +5,17 @@ on:
 permissions:
   contents: read
 jobs:
-  test:
-    # Nothing is published unless the tagged commit passes the same gates as
-    # ci.yml: formatted, govulncheck-clean, and vets and passes its tests on
-    # every OS it ships for (#166).
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-      - name: gofmt
-        if: runner.os == 'Linux'
-        run: test -z "$(gofmt -l .)" || (gofmt -l . && echo "run make fmt" && exit 1)
-      - name: govulncheck
-        # The toolchain setup-go installs (the go.mod toolchain line) is the
-        # one goreleaser builds the release with.
-        if: runner.os == 'Linux'
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
-      - run: go vet ./...
-      - run: go test ./...
+  ci:
+    # Nothing is published unless the tagged commit passes every gate of
+    # ci.yml, run from ci.yml itself so the two cannot drift: the test matrix
+    # (vet + tests on every OS it ships for), gofmt, govulncheck (with the
+    # go.mod toolchain goreleaser builds with), e2e against Docker and the
+    # vulnsuite-templates validation (#166, #173). TEMPLATES_RO reaches the
+    # templates job through secrets: inherit.
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
   goreleaser:
-    needs: test
+    needs: ci
     runs-on: ubuntu-latest
     permissions:
       contents: write

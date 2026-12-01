@@ -288,6 +288,9 @@ Exposure modes:
 			if err != nil {
 				return err
 			}
+			if err := checkPlatform(platform); err != nil {
+				return err
+			}
 			state, args, err := takeState(args)
 			if err != nil {
 				return err
@@ -300,7 +303,7 @@ Exposure modes:
 			if err != nil {
 				return err
 			}
-			cs, loadErrs, err := gatherSet(ctx, store, sel, files, all, variants, flt)
+			cs, loadErrs, err := gatherSet(ctx, store, sel, files, all, variants, flt, g.errorf)
 			if err != nil {
 				return err
 			}
@@ -718,6 +721,9 @@ func cmdStop() *Command {
 			// As #113: a flag that would be silently ignored is refused.
 			// stop removes containers by label wherever they are; -network
 			// only names the network -prune-net removes.
+			if variantsStop && len(sel) == 0 {
+				return usageError{"-variants expands a group selector; without one stop already stops everything. add -t <group>, or drop -variants"}
+			}
 			if flagSet(fs, "network") && !pruneNet {
 				return usageError{"-network names the network -prune-net removes; stop removes targets on every network without it. add -prune-net, or drop -network"}
 			}
@@ -726,7 +732,7 @@ func cmdStop() *Command {
 			// With -json stdout always carries the result object, on a
 			// failure too (an unreachable engine: nothing removed).
 			defer func() {
-				if g.JSON {
+				if g.JSON && !isUsage(retErr) {
 					retErr = errors.Join(retErr, g.emitJSON(map[string]any{"removed": removed, "network_removed": networkRemoved}))
 				}
 			}()
@@ -832,7 +838,7 @@ func cmdPS() *Command {
 			// when the engine is unreachable too (the error goes to stderr).
 			rows := []runner.Target{}
 			defer func() {
-				if g.JSON {
+				if g.JSON && !isUsage(retErr) {
 					retErr = errors.Join(retErr, g.emitJSON(rows))
 				}
 			}()
@@ -904,7 +910,7 @@ the subnet. Non-HTTP targets come out as host:port for network templates.`,
 			pairs := []pair{}
 			emitted := false
 			defer func() {
-				if g.JSON && !emitted {
+				if g.JSON && !emitted && !isUsage(retErr) {
 					retErr = errors.Join(retErr, g.emitJSON(pairs))
 				}
 			}()
