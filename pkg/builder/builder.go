@@ -541,8 +541,20 @@ func (b *Builder) checkoutSource(ctx context.Context, repo, commit, dst string) 
 	if out, err := b.git(ctx, "", 10*time.Minute, clone...); err != nil {
 		return fmt.Errorf("clone %s: %s", repo, tail(out))
 	}
-	checkout := append(append([]string{}, lfOnly...), "checkout", "--quiet", commit)
-	if out, err := b.git(ctx, dst, 2*time.Minute, checkout...); err != nil {
+	return b.checkoutCommit(ctx, dst, commit)
+}
+
+// checkoutCommit checks out commit in the clone at dir. The commit is
+// template input: the contract rejects one that is not a commit id or ref
+// name, and "--end-of-options" (git 2.24+) makes git read it as a revision
+// whatever it looks like, never as an option such as --pathspec-from-file
+// (which would copy a host file into the error output).
+func (b *Builder) checkoutCommit(ctx context.Context, dir, commit string) error {
+	if commit == "" || strings.HasPrefix(commit, "-") {
+		return fmt.Errorf("checkout: base.commit %q is not a commit id or ref name", commit)
+	}
+	checkout := append(append([]string{}, lfOnly...), "checkout", "--quiet", "--end-of-options", commit)
+	if out, err := b.git(ctx, dir, 2*time.Minute, checkout...); err != nil {
 		return fmt.Errorf("checkout %s: %s", commit, tail(out))
 	}
 	return nil

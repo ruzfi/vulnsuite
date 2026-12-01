@@ -3,6 +3,7 @@ package contract
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -45,6 +46,11 @@ func FuzzParse(f *testing.F) {
 		"service: {environment: {1.0: x, 1: y}}\n",
 		"states: {vulnerable: {environment: {~: x}}}\n",
 		"base: {kind: image, image: \"nginx@sha256:abc\"}\n",
+		// GHSA-2hj7-8hjf-gvp6
+		"base: {kind: source, repo: https://example.com/r.git, commit: --pathspec-from-file=/etc/passwd}\n",
+		"base: {kind: source, repo: https://example.com/r.git, commit: \"HEAD~1\"}\n",
+		"base: {kind: source, repo: https://example.com/r.git, commit: release/v1.2}\n",
+		"base: {kind: source, repo: --upload-pack=id, commit: main}\n",
 	} {
 		f.Add([]byte(s))
 	}
@@ -63,6 +69,16 @@ func FuzzParse(f *testing.F) {
 			} `yaml:"metadata"`
 		}
 		_ = DecodeYAML(data, &peek)
+		// A contract that parses never hands git a source repo or commit it
+		// could read as an option.
+		if err == nil && c.Base.Kind == BaseSource {
+			if strings.HasPrefix(c.Base.Repo, "-") || strings.HasPrefix(c.Base.Commit, "-") {
+				t.Fatalf("source base accepted with an option-like value: repo %q, commit %q", c.Base.Repo, c.Base.Commit)
+			}
+			if !commitRe.MatchString(c.Base.Commit) {
+				t.Fatalf("source base accepted with commit %q", c.Base.Commit)
+			}
+		}
 		if d := disagreement(schema, data); d != "" {
 			t.Fatal(d)
 		}

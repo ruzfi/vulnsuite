@@ -294,12 +294,15 @@
             },
             "repo": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "pattern": "^[^\\u0000-\\u0020\\u007f-\\u009f\\u2028\\u2029-][^\\u0000-\\u0020\\u007f-\\u009f\\u2028\\u2029]*$",
+              "description": "Git remote URL (https, http, git, ssh or user@host:path). Must not start with '-' or contain whitespace or control characters."
             },
             "commit": {
               "type": "string",
               "minLength": 1,
-              "description": "Pinned commit -- an RC or unreleased vulnerable revision. Must be a full 40-character (or 64-character SHA-256) commit id: `validate` reports a branch or tag as unpinned-base and an abbreviated id as short-commit."
+              "pattern": "^[A-Za-z0-9_@+][A-Za-z0-9_@+-]*(\\.[A-Za-z0-9_@+-]+)*(/[A-Za-z0-9_@+-]+(\\.[A-Za-z0-9_@+-]+)*)*$",
+              "description": "Pinned commit -- an RC or unreleased vulnerable revision. Must be a full 40-character (or 64-character SHA-256) commit id: `validate` reports a branch or tag as unpinned-base and an abbreviated id as short-commit. A branch or tag name is limited to letters, digits, _ @ + - . and /, may not start with '-' or '.', and may not contain '..' or revision syntax (~ ^ : { ...)."
             },
             "dockerfile": {
               "type": "string",

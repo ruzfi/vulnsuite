@@ -110,7 +110,16 @@ base: { kind: build, context: src, dockerfile: Dockerfile, build_args: {} }
   `docker manifest inspect <image> -v | grep -m1 digest` or `docker buildx imagetools inspect <image>`.
 - `source` pins `commit` to a full 40-character (or 64-character SHA-256)
   commit id; a branch or tag is unpinned, an abbreviated id a `short-commit`
-  warning. The state's `patch` is applied on top. The repository is cloned
+  warning. Whatever its form, `commit` is rejected when the contract is
+  parsed unless it is a commit id or a branch or tag name made of letters,
+  digits, `_ @ + - .` and `/`, not starting with `-` or `.`, with no empty
+  `/` component, `..`, whitespace, control characters or revision syntax
+  (`~ ^ : ? * [ \ {`, so not `HEAD~1` or `v1^{}`). `repo` may not start with
+  `-` or contain whitespace or control characters, and must be an https,
+  http, git or ssh URL or `user@host:path` when the base is built. The
+  commit is checked out with `git checkout --end-of-options`, so git reads
+  it only as a revision (git 2.24 or later is required). The state's `patch`
+  is applied on top. The repository is cloned
   and checked out with LF line endings on every host (`core.autocrlf=false`,
   `core.eol=lf`), so a Windows git configured for CRLF does not rewrite its
   scripts. The clone and checkout ignore the caller's `GIT_*` variables

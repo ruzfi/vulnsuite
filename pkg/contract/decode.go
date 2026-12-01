@@ -101,14 +101,26 @@ var (
 	cweRe      = regexp.MustCompile(`^CWE-\d+$`)
 	// handleRe is the pattern for a group handle and a variant discriminator:
 	// lower-case alphanumerics in dash-separated segments.
-	handleRe   = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
-	digestRe   = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	userRe     = regexp.MustCompile(`^[0-9]+(:[0-9]+)?$`)
-	capRe      = regexp.MustCompile(`^[A-Z_]+$`)
-	deviceRe   = regexp.MustCompile(`^/dev/[a-zA-Z0-9/_-]+$`)
-	modeRe     = regexp.MustCompile(`^0[0-7]{3}$`)
-	timeoutRe  = regexp.MustCompile(`^\d+[smh]$`)
-	cpuFlagRe  = regexp.MustCompile(`^[a-z0-9_]+$`)
+	handleRe  = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	digestRe  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	userRe    = regexp.MustCompile(`^[0-9]+(:[0-9]+)?$`)
+	capRe     = regexp.MustCompile(`^[A-Z_]+$`)
+	deviceRe  = regexp.MustCompile(`^/dev/[a-zA-Z0-9/_-]+$`)
+	modeRe    = regexp.MustCompile(`^0[0-7]{3}$`)
+	timeoutRe = regexp.MustCompile(`^\d+[smh]$`)
+	cpuFlagRe = regexp.MustCompile(`^[a-z0-9_]+$`)
+	// commitRe is a source base's commit: a commit id (full or abbreviated)
+	// or a branch or tag name in a conservative subset of git's ref-name
+	// rules: '/'-separated components of letters, digits and _ @ + - with
+	// single dots inside them (no "..", no leading or trailing dot), and a
+	// first character that is not '-' or '.', so git can never read it as an
+	// option. Whitespace, control characters and the revision syntax
+	// characters ~ ^ : ? * [ \ { are not allowed. The schema uses the same
+	// pattern.
+	commitRe = regexp.MustCompile(`^[A-Za-z0-9_@+][A-Za-z0-9_@+-]*(\.[A-Za-z0-9_@+-]+)*(/[A-Za-z0-9_@+-]+(\.[A-Za-z0-9_@+-]+)*)*$`)
+	// repoRe is a source base's repo: no whitespace or control characters,
+	// and not starting with '-' (the clone passes it after "--" as well).
+	repoRe     = regexp.MustCompile(`^[^\x{0000}-\x{0020}\x{007f}-\x{009f}\x{2028}\x{2029}-][^\x{0000}-\x{0020}\x{007f}-\x{009f}\x{2028}\x{2029}]*$`)
 	severities = map[string]bool{"info": true, "low": true, "medium": true, "high": true, "critical": true}
 	protocols  = map[string]bool{"http": true, "https": true, "tcp": true, "ssh": true, "ftp": true,
 		"smtp": true, "redis": true, "mysql": true, "postgres": true}
@@ -452,6 +464,13 @@ func (c *Contract) checkStructure(present map[string]any, sidecarKeys []map[stri
 	case BaseSource:
 		if b.Repo == "" || b.Commit == "" {
 			return se("base", "kind: source requires repo and commit")
+		}
+		if !repoRe.MatchString(b.Repo) {
+			return se("base/repo", "%q must not start with '-' or contain whitespace or control characters", b.Repo)
+		}
+		if !commitRe.MatchString(b.Commit) {
+			return se("base/commit", "%q must be a commit id or a branch or tag name "+
+				"(letters, digits, _ @ + - . /; not starting with '-' or '.', no '..')", b.Commit)
 		}
 	case BaseBuild:
 		if b.Context == "" {
