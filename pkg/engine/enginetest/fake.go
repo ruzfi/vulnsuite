@@ -548,13 +548,26 @@ func (f *Fake) ContainerStart(ctx context.Context, id string) error {
 	// no host port, as the daemon's does.
 	if !f.NoAssignPorts && !f.onInternalNetwork(c) {
 		ports := append([]engine.PortBinding(nil), c.Spec.Ports...)
+		// The daemon binds the pinned ports, so it never assigns one of
+		// them; a port merely found free here might be one (nothing
+		// listens on it yet).
+		used := map[int]bool{}
+		for _, b := range ports {
+			if b.HostPort != 0 {
+				used[b.HostPort] = true
+			}
+		}
 		for i := range ports {
 			if ports[i].HostPort == 0 {
 				p, err := freeHostPort(ports[i].HostIP)
+				for tries := 0; err == nil && used[p] && tries < 100; tries++ {
+					p, err = freeHostPort(ports[i].HostIP)
+				}
 				if err != nil {
 					f.mu.Unlock()
 					return err
 				}
+				used[p] = true
 				ports[i].HostPort = p
 			}
 		}

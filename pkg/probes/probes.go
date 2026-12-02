@@ -280,11 +280,9 @@ func readResponse(conn io.Reader, method string) []byte {
 // It is conservative: anything it cannot frame is read to EOF as before.
 func responseComplete(blob []byte, method string) bool {
 	text := string(blob)
-	headEnd, sep := strings.Index(text, "\r\n\r\n"), 4
+	headEnd, sep := headSplit(text)
 	if headEnd < 0 {
-		if headEnd, sep = strings.Index(text, "\n\n"), 2; headEnd < 0 {
-			return false // the head is not complete yet
-		}
+		return false // the head is not complete yet
 	}
 	head, body := text[:headEnd], text[headEnd+sep:]
 	m := statusRe.FindStringSubmatch(head)
@@ -348,16 +346,22 @@ func chunkedComplete(s string) bool {
 	}
 }
 
+// headSplit returns where a response's head ends and the length of the empty
+// line that ends it: the first CRLF CRLF or bare LF LF, whichever comes
+// first, so a body holding the other one is not split. -1 when there is none.
+func headSplit(text string) (end, sep int) {
+	crlf, lf := strings.Index(text, "\r\n\r\n"), strings.Index(text, "\n\n")
+	if crlf >= 0 && (lf < 0 || crlf < lf) {
+		return crlf, 4
+	}
+	return lf, 2
+}
+
 var statusRe = regexp.MustCompile(`^HTTP/\d(?:\.\d)?\s+(\d{3})`)
 
 func parseHTTP(blob []byte) (*HTTPResponse, error) {
 	text := string(blob)
-	headEnd := strings.Index(text, "\r\n\r\n")
-	sep := 4
-	if headEnd < 0 {
-		headEnd = strings.Index(text, "\n\n")
-		sep = 2
-	}
+	headEnd, sep := headSplit(text)
 	var head, body string
 	if headEnd < 0 {
 		head, body = text, ""
