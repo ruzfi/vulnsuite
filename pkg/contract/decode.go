@@ -578,6 +578,12 @@ func (c *Contract) checkStructure(present map[string]any, sidecarKeys []map[stri
 		// HTTP to the tcp port.
 		return se("service/healthcheck", "set http or tcp, not both")
 	}
+	if hc := s.Healthcheck.TCP; hc != nil {
+		// 0 (or no port) checks the primary port.
+		if err := checkProbeNums("service/healthcheck/tcp", hc.Port, 0); err != nil {
+			return err
+		}
+	}
 	if t := s.Healthcheck.Timeout; t != "" {
 		if !timeoutRe.MatchString(t) {
 			return se("service/healthcheck/timeout", "%q must look like 60s or 5m", t)
@@ -606,13 +612,15 @@ func (c *Contract) checkStructure(present map[string]any, sidecarKeys []map[stri
 		} else if !sidecarNameRe.MatchString(sc.Name) || len(sc.Name) > maxSidecarName {
 			return se(loc+"/name", sidecarNameMsg, sc.Name, sidecarNameRe, maxSidecarName)
 		}
-		if seenSidecar[sc.Name] {
-			return se(loc+"/name", "sidecar %q is declared more than once", sc.Name)
+		// Each sidecar's name is its alias on the sidecar network, and DNS
+		// names ignore case (as TargetAliasFor does): db and DB collide.
+		if seenSidecar[strings.ToLower(sc.Name)] {
+			return se(loc+"/name", "sidecar %q is declared more than once (names are compared ignoring case)", sc.Name)
 		}
 		if a := c.TargetAliasFor(sc.Name); a != "" {
 			return se(loc+"/name", sidecarAliasMsg, sc.Name, a)
 		}
-		seenSidecar[sc.Name] = true
+		seenSidecar[strings.ToLower(sc.Name)] = true
 		if sc.Digest != "" && !digestRe.MatchString(sc.Digest) {
 			return se(loc+"/digest", "must look like sha256:<64 hex>")
 		}

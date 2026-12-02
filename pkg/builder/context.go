@@ -286,8 +286,9 @@ func dockerfileQuote(v string, esc rune) string {
 	return `"` + strings.NewReplacer(e, e+e, `"`, e+`"`, `$`, e+`$`).Replace(v) + `"`
 }
 
-// directiveRe matches a Dockerfile parser directive line ("# escape=`").
-var directiveRe = regexp.MustCompile(`^#\s*([A-Za-z][A-Za-z0-9_-]*)\s*=\s*(\S+)\s*$`)
+// directiveRe matches a Dockerfile parser directive line ("# escape=`"),
+// with BuildKit's rule for the name: letters and digits only.
+var directiveRe = regexp.MustCompile(`^#\s*([A-Za-z][A-Za-z0-9]*)\s*=\s*(\S+)\s*$`)
 
 // escapeToken returns the escape character a Dockerfile declares with the
 // "# escape=" parser directive, or the default backslash.
@@ -297,8 +298,16 @@ func escapeToken(dockerfile []byte) rune {
 		if m == nil {
 			break // directives only appear before any other line
 		}
-		if strings.EqualFold(m[1], "escape") && m[2] == "`" {
-			return '`'
+		switch strings.ToLower(m[1]) {
+		case "escape":
+			if m[2] == "`" {
+				return '`'
+			}
+		case "syntax", "check":
+		default:
+			// BuildKit reads an unknown directive as a comment, and stops
+			// looking for directives there.
+			return '\\'
 		}
 	}
 	return '\\'

@@ -436,7 +436,10 @@
               "type": "object",
               "properties": {
                 "port": {
-                  "type": "integer"
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 65535,
+                  "description": "the port to check; 0 or unset checks the primary port"
                 }
               },
               "additionalProperties": false
