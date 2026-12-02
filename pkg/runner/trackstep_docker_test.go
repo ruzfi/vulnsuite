@@ -85,6 +85,22 @@ func testTrackStepPIDDocker(t *testing.T, img string, readOnly bool) {
 		t.Errorf("exit: %v, output %q; want 5 and %q", err, out, "ok\n")
 	}
 
+	// A command killed by a signal: its exit code and output, without the
+	// shell's "Segmentation fault" / "Aborted" report.
+	for _, sig := range []string{"SEGV", "ABRT", "KILL"} {
+		cmd := "echo ok; echo err >&2; kill -s " + sig + " $$"
+		plainOut, plainErr := splitAny(t, name, cmd)
+		wrappedOut, wrappedErr := splitAny(t, name, trackStepPID(cmd, stepPIDFile()))
+		if wrappedOut != plainOut || wrappedErr != plainErr {
+			t.Errorf("SIG%s: wrapped command output %q %q, want the plain command's %q %q", sig, wrappedOut, wrappedErr, plainOut, plainErr)
+		}
+		_, err := dexec(trackStepPID(cmd, stepPIDFile()))
+		_, perr := dexec(cmd)
+		if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != perr.(*exec.ExitError).ExitCode() {
+			t.Errorf("SIG%s: exit %v, want %v", sig, err, perr)
+		}
+	}
+
 	// A step that would run on, with a background job: the kill ends it all.
 	pidFile := stepPIDFile()
 	run := exec.Command("docker", "exec", name, "sh", "-c", trackStepPID("sleep 300 & sleep 300", pidFile))
@@ -130,4 +146,19 @@ func testTrackStepPIDDocker(t *testing.T, img string, readOnly bool) {
 	if out, _ := dexec("ls -a /tmp /dev/shm 2>/dev/null | grep -c vulnsuite-step"); strings.TrimSpace(out) != "0" {
 		t.Errorf("PID files left behind: %s", out)
 	}
+}
+
+// splitAny runs script in container name with docker exec and returns its
+// stdout and stderr apart, whatever its exit code.
+func splitAny(t *testing.T, name, script string) (string, string) {
+	t.Helper()
+	var stdout, stderr strings.Builder
+	c := exec.Command("docker", "exec", name, "sh", "-c", script)
+	c.Stdout, c.Stderr = &stdout, &stderr
+	if err := c.Run(); err != nil {
+		if _, ok := err.(*exec.ExitError); !ok {
+			t.Fatalf("exec: %v", err)
+		}
+	}
+	return stdout.String(), stderr.String()
 }

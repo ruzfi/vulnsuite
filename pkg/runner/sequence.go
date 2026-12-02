@@ -729,13 +729,18 @@ func stepPIDFallback(pidFile string) string {
 // kill the whole group. A child of a non-interactive sh is never a group
 // leader, so setsid execs in place (it neither forks nor returns early) and
 // the PID is the group's ID.
+//
+// The outer sh reports a command killed by a signal ("Segmentation fault",
+// "Aborted", "Killed") on its stderr, which a plain sh -c does not. So the
+// outer sh's stderr goes to /dev/null while it waits, and the command gets the
+// real stderr through fd 3.
 func trackStepPID(command, pidFile string) string {
 	f, s, c := shellQuote(pidFile), shellQuote(stepPIDFallback(pidFile)), shellQuote(command)
 	// #151: the command goes into the wrapper once, in a variable: one
 	// argument is capped at 128 KiB on Linux, so a step of 64-128 KiB put in
 	// twice would fail with "argument list too long".
 	return fmt.Sprintf(`c=%s; f=%s; s=%s; if command -v setsid >/dev/null 2>&1; then x=setsid; g=g; else x=; g=; fi; `+
-		`$x sh -c '{ echo "$$ $4" >"$2"; } 2>/dev/null || { echo "$$ $4" >"$3"; } 2>/dev/null; exec sh -c "$1"' sh "$c" "$f" "$s" "$g"; `+
+		`{ $x sh -c '{ echo "$$ $4" >"$2"; } 2>/dev/null || { echo "$$ $4" >"$3"; } 2>/dev/null; exec sh -c "$1" 2>&3 3>&-' sh "$c" "$f" "$s" "$g"; } 3>&2 2>/dev/null; `+
 		`rc=$?; rm -f "$f" "$s" 2>/dev/null; exit "$rc"`, c, f, s)
 }
 
