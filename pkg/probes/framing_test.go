@@ -92,3 +92,18 @@ func TestResponseCompleteIsConservative(t *testing.T) {
 		t.Error("304 has no body")
 	}
 }
+
+// An LF-only head is not split at a CRLF CRLF in its body.
+func TestLFHeadWithCRLFBody(t *testing.T) {
+	resp := "HTTP/1.0 200 OK\nContent-Type: text/plain\nContent-Length: 16\n\nline1\r\n\r\nline2\r\n"
+	if !responseComplete([]byte(resp), "GET") {
+		t.Error("complete LF-only response with CRLF CRLF in the body: responseComplete = false")
+	}
+	r, err := parseHTTP([]byte(resp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "line1\r\n\r\nline2\r\n"; r.Body != want {
+		t.Errorf("body = %q, want %q", r.Body, want)
+	}
+}
