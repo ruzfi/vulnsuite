@@ -277,6 +277,20 @@ func TestDockerfileQuoteEscapesDollar(t *testing.T) {
 	if escapeToken([]byte("FROM x\n# escape=`\n")) != '\\' {
 		t.Fatal("a directive after an instruction is a comment")
 	}
+	// BuildKit stops reading directives at an unknown one (a comment to it),
+	// and directive names are letters and digits only.
+	for _, df := range []string{
+		"# version=1\n# escape=`\nFROM x\n",
+		"# my_directive=1\n# escape=`\nFROM x\n",
+		"# x-y=1\n# escape=`\nFROM x\n",
+	} {
+		if escapeToken([]byte(df)) != '\\' {
+			t.Errorf("%q: an escape directive after an unknown one is a comment", df)
+		}
+	}
+	if escapeToken([]byte("# check=skip=all\n# ESCAPE=`\nFROM x\n")) != '`' {
+		t.Error("escape directive after a check directive not detected")
+	}
 }
 
 func TestBakeEnvHonoursEscapeDirective(t *testing.T) {

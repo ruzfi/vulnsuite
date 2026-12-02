@@ -73,7 +73,7 @@ var decoderOnly = map[string]decoderOnlyRule{
 	"sidecar-name-unique": {
 		why:   "uniqueItems compares whole objects; sidecar names being unique cannot be expressed",
 		match: regexp.MustCompile(`sidecar ".*" is declared more than once`),
-		files: []string{"sidecar-duplicate.yaml"},
+		files: []string{"sidecar-duplicate.yaml", "sidecar-duplicate-case.yaml"},
 	},
 	"sidecar-not-target-alias": {
 		why:   "a sidecar's name must differ from <id>, <id>-vulnerable and <id>-patched: a value compared with another field",
