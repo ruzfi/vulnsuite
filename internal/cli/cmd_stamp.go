@@ -106,7 +106,11 @@ Targets run one at a time, and each state is torn down before the next.`,
 			if err != nil {
 				return err
 			}
-			if state, _, _ := takeState(args); state != "" {
+			// takeState errors on two different states and returns neither;
+			// that is a state argument all the same.
+			if state, _, err := takeState(args); err != nil {
+				return usageError{"stamp runs every declared state; drop the state arguments"}
+			} else if state != "" {
 				return usageError{fmt.Sprintf("stamp runs every declared state; drop %q", state)}
 			}
 			sel = append(sel, args...)
