@@ -85,3 +85,40 @@ func TestLoadCachedUnwritableCacheDir(t *testing.T) {
 		t.Fatalf("%+v, %v", got, err)
 	}
 }
+
+// ResolveDir accepts a symlink to the checkout, so Load, LoadNmap and the
+// cache fingerprint must walk through it. WalkDir does not follow a symlink
+// root, and the index used to come back empty with no error.
+func TestSymlinkedCheckoutIsIndexed(t *testing.T) {
+	real := fakeCheckout(t).Root
+	os.WriteFile(filepath.Join(real, "http-vuln-x.nse"), []byte("-- nse"), 0o644)
+	link := filepath.Join(t.TempDir(), "nuclei-templates")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if got := ResolveDir(link); got == "" {
+		t.Fatal("ResolveDir rejected the symlinked checkout")
+	}
+	want, _ := Load(real)
+	got, err := Load(link)
+	if err != nil || got.Count != want.Count || got.Count == 0 {
+		t.Fatalf("Load via symlink: %d templates, %v; want %d", got.Count, err, want.Count)
+	}
+	if got.Root != link {
+		t.Errorf("Root = %q, want the path as given %q", got.Root, link)
+	}
+	if tpl := got.ByID["CVE-2021-41773"]; tpl == nil || tpl.Path != want.ByID["CVE-2021-41773"].Path {
+		t.Errorf("relative path via symlink: %+v", tpl)
+	}
+	if nse, err := LoadNmap(link); err != nil || nse.ByID["http-vuln-x"] == nil {
+		t.Errorf("LoadNmap via symlink: %+v, %v", nse, err)
+	}
+	fpLink, err1 := fingerprint(link)
+	fpReal, err2 := fingerprint(real)
+	if err1 != nil || err2 != nil || fpLink != fpReal {
+		t.Errorf("fingerprint via symlink %q (%v) != direct %q (%v)", fpLink, err1, fpReal, err2)
+	}
+	if cached, err := LoadCached(link, t.TempDir()); err != nil || cached.Count != want.Count {
+		t.Errorf("LoadCached via symlink: %v", err)
+	}
+}

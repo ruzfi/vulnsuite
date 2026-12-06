@@ -215,9 +215,6 @@ func Resolve(ctx context.Context, opts Options) (Set, Source, error) {
 	cachePath, cacheErr := opts.cachePath()
 
 	if opts.Refresh {
-		if cacheErr != nil {
-			return nil, Source{}, cacheErr
-		}
 		url := opts.feedURL()
 		set, version, err := fetch(ctx, opts.Client, url)
 		if err != nil {
@@ -226,7 +223,10 @@ func Resolve(ctx context.Context, opts Options) (Set, Source, error) {
 		fetched := opts.now().UTC().Format(time.RFC3339)
 		// A fresh set is still usable even if the cache write fails, but the
 		// next run will not see it: say so.
-		if err := writeCache(cachePath, set, string(OriginNetwork), fetched, version); err != nil {
+		if cacheErr != nil {
+			// No cache directory at all (no $HOME, say): same outcome.
+			opts.warn("could not write the KEV cache: %v (this run uses the fresh catalog; later runs will not)", cacheErr)
+		} else if err := writeCache(cachePath, set, string(OriginNetwork), fetched, version); err != nil {
 			opts.warn("could not write the KEV cache %s: %v (this run uses the fresh catalog; later runs will not)", cachePath, err)
 		}
 		return set, Source{Origin: OriginNetwork, Path: url, Fetched: fetched, CatalogVersion: version, AsOf: asOf(version, fetched)}, nil

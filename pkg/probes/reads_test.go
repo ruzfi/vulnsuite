@@ -124,3 +124,24 @@ func TestProbeReadsHonourCancel(t *testing.T) {
 		})
 	}
 }
+
+// A chunk size is hex digits only. ParseInt also takes a sign and values up to
+// MaxInt64; both used to end in a slice-bounds panic that took the whole run
+// down instead of failing one probe.
+func TestDechunkBadSizesDoNotPanic(t *testing.T) {
+	for _, body := range []string{
+		"-1\r\nhello\r\n0\r\n\r\n",
+		"7fffffffffffffff\r\nhello\r\n0\r\n\r\n",
+		"-8000000000000000\r\nhello\r\n0\r\n\r\n",
+	} {
+		if chunkedComplete(body) {
+			t.Errorf("chunkedComplete(%q) = true", body)
+		}
+		if got := dechunk(body); !strings.Contains(got, "hello") {
+			t.Errorf("dechunk(%q) = %q, want the raw text kept", body, got)
+		}
+		if _, err := parseHTTP([]byte("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + body)); err != nil {
+			t.Errorf("parseHTTP(%q): %v", body, err)
+		}
+	}
+}
