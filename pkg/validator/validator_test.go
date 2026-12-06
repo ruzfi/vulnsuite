@@ -619,3 +619,53 @@ func TestVerificationRules(t *testing.T) {
 		t.Errorf("want one stale finding for the arm64 run, got %q", stale)
 	}
 }
+
+// Commands and seeds are compared element by element. Printed with fmt.Sprint,
+// ["sh", "-c", "exec nginx"] and ["sh", "-c", "exec", "nginx"] look alike and
+// two states that differ only there were called identical.
+func TestIdenticalStatesComparesArgv(t *testing.T) {
+	v := &Validator{}
+	doc := strings.Replace(base, "  vulnerable:\n", "  vulnerable:\n    command: [\"sh\", \"-c\", \"exec nginx\"]\n", 1)
+	c := parse(t, strings.Replace(doc, "  patched:\n", "  patched:\n    command: [\"sh\", \"-c\", \"exec\", \"nginx\"]\n", 1))
+	if _, bad := rules(v.Check(c))["identical-states"]; bad {
+		t.Fatal("different argv that print alike must not be identical")
+	}
+	doc = strings.Replace(base, "  vulnerable:\n", "  vulnerable:\n    seed: [ { run: \"a} {b\" } ]\n", 1)
+	c = parse(t, strings.Replace(doc, "  patched:\n", "  patched:\n    seed: [ { run: a }, { run: b } ]\n", 1))
+	if _, bad := rules(v.Check(c))["identical-states"]; bad {
+		t.Fatal("different seeds that print alike must not be identical")
+	}
+	// The same command in both states is still identical.
+	doc = strings.Replace(base, "  vulnerable:\n", "  vulnerable:\n    command: [\"sh\", \"-c\", \"exec nginx\"]\n", 1)
+	c = parse(t, strings.Replace(doc, "  patched:\n", "  patched:\n    command: [\"sh\", \"-c\", \"exec nginx\"]\n", 1))
+	if rules(v.Check(c))["identical-states"] != Warning {
+		t.Fatal("the same command in both states must still warn")
+	}
+}
+
+// Findings for a probe's header_matches come out in header-name order, not in
+// map order, so two runs over the same contract print the same report.
+func TestBadHeaderRegexOrderIsStable(t *testing.T) {
+	c := parse(t, strings.Replace(base, `body_matches: "x"`,
+		`header_matches: { A: "(a", B: "[b", C: "*c", D: "d)", E: "e{2,1}" }`, 1))
+	var first []string
+	for run := 0; run < 50; run++ {
+		var got []string
+		for _, f := range (&Validator{}).Check(c) {
+			if f.Rule == "bad-regex" {
+				got = append(got, f.Message)
+			}
+		}
+		if len(got) != 5 {
+			t.Fatalf("want 5 bad-regex findings, got %q", got)
+		}
+		if first == nil {
+			first = got
+			if !strings.Contains(got[0], "`(a`") || !strings.Contains(got[4], "`{2,1}`") {
+				t.Fatalf("not in header-name order: %q", got)
+			}
+		} else if strings.Join(got, "\n") != strings.Join(first, "\n") {
+			t.Fatalf("order changed between runs:\n%q\n%q", first, got)
+		}
+	}
+}
