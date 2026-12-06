@@ -339,7 +339,7 @@ func chunkedComplete(s string) bool {
 			// Trailers, if any, end with an empty line.
 			return strings.HasPrefix(s, "\r\n") || strings.Contains(s, "\r\n\r\n")
 		}
-		if int64(len(s)) < size+2 {
+		if int64(len(s))-2 < size { // not size+2: a size near MaxInt64 would wrap
 			return false
 		}
 		s = s[size+2:]
@@ -420,7 +420,7 @@ func dechunk(s string) string {
 		// whitespace before the ';' ("5 ;x=y"), as chunkedComplete does.
 		sizeStr, _, _ := strings.Cut(s[:nl], ";")
 		size, err := strconv.ParseInt(strings.TrimSpace(sizeStr), 16, 64)
-		if err != nil {
+		if err != nil || size < 0 { // ParseInt takes a sign: "-1" is not a chunk size
 			out.WriteString(s)
 			break
 		}

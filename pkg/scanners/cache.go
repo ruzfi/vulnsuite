@@ -57,6 +57,7 @@ func LoadCached(root, cacheDir string) (*Index, error) {
 func fingerprint(root string) (string, error) {
 	h := sha256.New()
 	var buf [16]byte
+	root = walkRoot(root)
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil // Load skips unreadable entries too

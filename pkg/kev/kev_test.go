@@ -338,3 +338,33 @@ func TestRefreshRecordsCatalogVersion(t *testing.T) {
 		t.Fatalf("cache: %+v %v", cached, err)
 	}
 }
+
+// With no user cache directory at all (no $HOME in a bare container), a
+// refresh still fetches and returns the fresh set, with the same warning as a
+// failed cache write. It used to fail before contacting the feed.
+func TestRefreshWithoutCacheDir(t *testing.T) {
+	for _, k := range []string{"HOME", "XDG_CACHE_HOME", "LocalAppData", "home"} {
+		t.Setenv(k, "")
+	}
+	if _, err := os.UserCacheDir(); err == nil {
+		t.Skip("this platform resolves a cache directory without the environment")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"vulnerabilities":[{"cveID":"CVE-2021-41773"}]}`))
+	}))
+	defer srv.Close()
+	var warned []string
+	set, src, err := Resolve(context.Background(), Options{
+		Refresh: true, Client: srv.Client(), FeedURL: srv.URL,
+		Warn: func(m string) { warned = append(warned, m) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src.Origin != OriginNetwork || !set.Contains("CVE-2021-41773") {
+		t.Fatalf("src=%+v set=%v", src, set)
+	}
+	if len(warned) != 1 || !strings.Contains(warned[0], "could not write the KEV cache") {
+		t.Fatalf("warnings = %q", warned)
+	}
+}
