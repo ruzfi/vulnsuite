@@ -107,7 +107,7 @@ func New(host string) (*Client, error) {
 		}
 		return NewEndpoint(ep)
 	}
-	return NewEndpoint(Endpoint{Host: host, TLS: envTLS()})
+	return NewEndpoint(HostEndpoint(host))
 }
 
 // NewEndpoint connects to an explicit endpoint. Its TLS settings apply to a

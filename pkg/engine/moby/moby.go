@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -47,23 +46,25 @@ type Engine struct {
 // named by DOCKER_CONTEXT or currentContext, then the local socket defaults
 // (including the Docker Desktop, OrbStack and Colima per-user sockets).
 func New(host string) (*Engine, error) {
-	opts := []client.Opt{client.FromEnv} // the client negotiates the API version by default
-	switch {
-	case host != "":
-		opts = append(opts, client.WithHost(host))
-	case os.Getenv("DOCKER_HOST") == "":
-		// FromEnv has nothing to go on: resolve the context / socket the
-		// way the docker CLI does.
-		ep, err := docker.ResolveEndpoint()
-		if err != nil {
+	// Not client.FromEnv: its TLS half reads DOCKER_CERT_PATH only, so
+	// DOCKER_TLS_VERIFY=1 with the certificates in the docker config
+	// directory spoke plain HTTP to a TLS daemon, and a directory holding
+	// only ca.pem was an error. Resolve the endpoint and its TLS files the
+	// way the docker CLI and the api engine do, whatever names the host.
+	ep := docker.HostEndpoint(host)
+	if host == "" {
+		var err error
+		if ep, err = docker.ResolveEndpoint(); err != nil {
 			return nil, err
 		}
-		epOpts, err := endpointOpts(ep)
-		if err != nil {
-			return nil, err
-		}
-		opts = append(opts, epOpts...)
 	}
+	epOpts, err := endpointOpts(ep)
+	if err != nil {
+		return nil, err
+	}
+	// DOCKER_API_VERSION pins the API version; otherwise the client
+	// negotiates it.
+	opts := append([]client.Opt{client.WithAPIVersionFromEnv()}, epOpts...)
 	cli, err := client.New(opts...)
 	if err != nil {
 		return nil, err
