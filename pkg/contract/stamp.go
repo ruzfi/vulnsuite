@@ -36,6 +36,13 @@ func Stamp(data []byte, vo VerifiedOn) ([]byte, error) {
 		return nil, err
 	}
 	want := before.Metadata.VerifiedOn.With(vo)
+	// renderRun leaves an empty cpu_flags out, which parses back as nil: a
+	// recorded `cpu_flags: []` must not fail the comparison below.
+	for i := range want {
+		if len(want[i].CPUFlags) == 0 {
+			want[i].CPUFlags = nil
+		}
+	}
 	nl := "\n"
 	if strings.Contains(string(data), "\r\n") {
 		nl = "\r\n"
@@ -118,7 +125,9 @@ func Stamp(data []byte, vo VerifiedOn) ([]byte, error) {
 	if !replaced {
 		last := start
 		for i := start + 1; i < end; i++ {
-			if isContent(lines[i]) {
+			// A line indented past the keys belongs to the last value even
+			// when it starts with '#': inside a block scalar that is text.
+			if isContent(lines[i]) || isDeeper(lines[i], child) {
 				last = i
 			}
 		}

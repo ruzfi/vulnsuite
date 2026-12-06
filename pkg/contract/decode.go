@@ -677,6 +677,10 @@ func (c *Contract) checkStructure(present map[string]any, sidecarKeys []map[stri
 			// EffectiveImage reads the digest only with the image it pins; on
 			// its own it would be ignored and the state would run the base.
 			return se(loc+"/digest", "pins a per-state image; set image too (the base is pinned by base.digest)")
+		} else if _, written := stateKeys[name]["image"]; written && st.Image == "" {
+			// The schema's pattern rejects it too; read as "no image" it
+			// would quietly run the base.
+			return se(loc+"/image", "must not be empty; leave the key out to run the base image")
 		}
 		if st.Patch != "" {
 			if err := checkLocalPath(st.Patch); err != nil {
