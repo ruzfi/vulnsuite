@@ -151,7 +151,9 @@ func parseSelectorFile(path string) ([]selectorLine, error) {
 		return nil, err
 	}
 	var out []selectorLine
-	for i, raw := range strings.Split(string(data), "\n") {
+	// A UTF-8 BOM (Notepad, PowerShell 5 Out-File) is not part of line 1.
+	text := strings.TrimPrefix(string(data), "\ufeff")
+	for i, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue

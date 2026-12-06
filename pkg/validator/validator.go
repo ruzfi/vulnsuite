@@ -541,7 +541,7 @@ func (v *Validator) states(c *contract.Contract) []Finding {
 		vs, ps := c.States[contract.StateVulnerable], c.States[contract.StatePatched]
 		sameImg := vs.EffectiveImage(c.Base) == ps.EffectiveImage(c.Base)
 		sameHash := c.ContentHash(contract.StateVulnerable) == c.ContentHash(contract.StatePatched)
-		sameCmd := fmt.Sprint(vs.Command) == fmt.Sprint(ps.Command)
+		sameCmd := slices.Equal(vs.Command, ps.Command) // not fmt.Sprint: ["a b"] and ["a", "b"] print alike
 		// The states also differ when a sidecar resolves to another image (the
 		// multi-node pattern: patched swaps each node to the fixed release) or
 		// when they seed different data. A built sidecar is the same image in
@@ -552,7 +552,7 @@ func (v *Validator) states(c *contract.Contract) []Finding {
 				sameSidecars = false
 			}
 		}
-		sameSeed := fmt.Sprint(vs.Seed) == fmt.Sprint(ps.Seed)
+		sameSeed := slices.Equal(vs.Seed, ps.Seed)
 		if sameImg && sameHash && sameCmd && sameSidecars && sameSeed {
 			out = append(out, Finding{Warning, c.ID(), "identical-states",
 				"vulnerable and patched resolve to the same build"})
@@ -588,8 +588,8 @@ func (v *Validator) verify(c *contract.Contract) []Finding {
 						}
 					}
 				}
-				for _, re := range h.HeaderMatches {
-					if _, err := regexp.Compile(re); err != nil {
+				for _, k := range sortedKeys(h.HeaderMatches) { // a fixed order of findings
+					if _, err := regexp.Compile(h.HeaderMatches[k]); err != nil {
 						out = append(out, Finding{Error, c.ID(), "bad-regex",
 							fmt.Sprintf("%s: verify probe #%d: %v", name, i+1, err)})
 					}

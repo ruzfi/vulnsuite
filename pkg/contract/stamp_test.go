@@ -303,3 +303,49 @@ func TestStampLock(t *testing.T) {
 		t.Errorf("lock left behind: %v", err)
 	}
 }
+
+// A recorded run may carry `cpu_flags: []`, which the schema and the decoder
+// accept. Stamp writes an empty list as no key at all; that used to fail its
+// own "is the evidence what I meant to write" comparison, so a contract like
+// this could not be stamped from a second host.
+func TestStampWithEmptyCPUFlagsRecorded(t *testing.T) {
+	doc := strings.Replace(stampDoc, "  tags: [java, \"quoted\"]\n", "  tags: [java, \"quoted\"]\n"+
+		"  verified_on:\n    date: \"2026-10-02\"\n    vulnsuite: v0.4.0\n    host: linux/arm64\n    cpu_flags: []\n    states: [vulnerable]\n", 1)
+	out, err := Stamp([]byte(doc), stampVO)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Parse(out)
+	if err != nil || len(c.Metadata.VerifiedOn) != 2 || c.Metadata.VerifiedOn[0].Host != "linux/arm64" {
+		t.Fatalf("stamped evidence: %+v, %v\n%s", c, err, out)
+	}
+	// The same from the caller's side.
+	vo := stampVO
+	vo.CPUFlags = []string{}
+	if _, err := Stamp([]byte(stampDoc), vo); err != nil {
+		t.Fatalf("an empty, non-nil CPUFlags: %v", err)
+	}
+}
+
+// When the last metadata value is a block scalar whose last line starts with
+// '#', that line is text, not a comment: verified_on goes after it. It used
+// to be inserted inside the scalar, and Stamp then refused its own edit.
+func TestStampAfterBlockScalarEndingInHash(t *testing.T) {
+	doc := strings.Replace(stampDoc, "  tags: [java, \"quoted\"]\n",
+		"  tags: [java, \"quoted\"]\n  maintainer: |\n    Jane Doe\n    #vulnsuite on libera.chat\n", 1)
+	before, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := Stamp([]byte(doc), stampVO)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "    #vulnsuite on libera.chat\n  verified_on:\n    date: \"2026-11-21\"\n") {
+		t.Fatalf("verified_on is not right after the scalar:\n%s", out)
+	}
+	after, err := Parse(out)
+	if err != nil || after.Metadata.Maintainer != before.Metadata.Maintainer {
+		t.Fatalf("maintainer changed: %q, %v", after.Metadata.Maintainer, err)
+	}
+}

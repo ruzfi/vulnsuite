@@ -111,9 +111,20 @@ func ResolveDir(flag string) string {
 	return ""
 }
 
+// walkRoot returns the directory to walk for root. ResolveDir accepts a
+// symlink to the checkout (os.Stat follows it), but filepath.WalkDir does not
+// follow a symlink root: it would visit the link alone and index nothing.
+func walkRoot(root string) string {
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		return real
+	}
+	return root
+}
+
 // Load indexes every template under root.
 func Load(root string) (*Index, error) {
 	idx := &Index{Root: root, ByID: map[string]*Template{}, ByCVE: map[string][]*Template{}}
+	root = walkRoot(root)
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -198,6 +209,7 @@ func ResolveNmapDir(flag string) string {
 // (the file name without the .nse extension -- how detected_by refers to it).
 func LoadNmap(root string) (*Index, error) {
 	idx := &Index{Root: root, ByID: map[string]*Template{}, ByCVE: map[string][]*Template{}}
+	root = walkRoot(root)
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
