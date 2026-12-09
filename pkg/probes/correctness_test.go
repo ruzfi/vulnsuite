@@ -116,6 +116,62 @@ func TestHeaderMatchesSeesEveryRepeatedHeader(t *testing.T) {
 	}
 }
 
+// A probe's request headers and its failed header_matches come in name order,
+// not Go's random map order (#191).
+func TestHTTPHeaderOrderIsStable(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	heads := make(chan string, 1)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				buf := make([]byte, 4096)
+				n, _ := c.Read(buf)
+				select {
+				case heads <- string(buf[:n]):
+				default:
+				}
+				_, _ = c.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"))
+			}(c)
+		}
+	}()
+	a := l.Addr().(*net.TCPAddr)
+	tgt := Target{Host: a.IP.String(), Port: a.Port, Scheme: "http"}
+	names := []string{"X-A", "X-B", "X-C", "X-D", "X-E", "X-F"}
+	send, want := map[string]string{}, map[string]string{}
+	for _, n := range names {
+		send[n], want[n] = "1", "1"
+	}
+	r := Run(context.Background(), contract.Probe{HTTP: &contract.HTTPProbe{Path: "/", Headers: send, HeaderMatches: want}}, tgt)
+	if r.OK {
+		t.Fatalf("probe passed without the headers: %s", r.Detail)
+	}
+	var absent []string
+	for _, n := range names {
+		absent = append(absent, "header "+n+" absent")
+	}
+	if wantDetail := "/ -> " + strings.Join(absent, "; "); r.Detail != wantDetail {
+		t.Errorf("detail = %q, want %q", r.Detail, wantDetail)
+	}
+	head := <-heads
+	last := -1
+	for _, n := range names {
+		i := strings.Index(head, "\r\n"+n+": 1\r\n")
+		if i < 0 || i < last {
+			t.Fatalf("request headers not in name order:\n%s", head)
+		}
+		last = i
+	}
+}
+
 // In host exposure mode a probe's port: is a container port; it must be dialled
 // on its published host port, and an unpublished port must not pass a closed:
 // assertion by default.
