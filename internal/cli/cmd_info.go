@@ -6,8 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -274,8 +276,8 @@ func probeSummary(p contract.Probe) string {
 		if h.BodyAbsent != "" {
 			asserts = append(asserts, "body !~ /"+h.BodyAbsent+"/")
 		}
-		for k, v := range h.HeaderMatches {
-			asserts = append(asserts, k+" ~ /"+v+"/")
+		for _, k := range slices.Sorted(maps.Keys(h.HeaderMatches)) {
+			asserts = append(asserts, k+" ~ /"+h.HeaderMatches[k]+"/")
 		}
 		m := h.Method
 		if m == "" {

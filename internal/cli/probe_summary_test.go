@@ -21,6 +21,9 @@ func TestProbeSummaryKinds(t *testing.T) {
 	}{
 		{seq, "sequence x3 (min_hits 1): exec, freeze, resume, expect_sanitizer"},
 		{contract.Probe{Exec: &contract.ExecProbe{Run: "id", StdoutMatches: "root"}}, `exec "id" stdout ~ /root/`},
+		{contract.Probe{HTTP: &contract.HTTPProbe{Path: "/", HeaderMatches: map[string]string{
+			"X-A": "a", "X-B": "b", "X-C": "c", "X-D": "d", "X-E": "e", "X-F": "f"}}},
+			"http GET / -> X-A ~ /a/, X-B ~ /b/, X-C ~ /c/, X-D ~ /d/, X-E ~ /e/, X-F ~ /f/"},
 		{contract.Probe{}, ""},
 	} {
 		if got := probeSummary(tc.p); got != tc.want {
