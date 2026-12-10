@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ruzfi/vulnsuite/pkg/contract"
 	"github.com/ruzfi/vulnsuite/pkg/engine/enginetest"
@@ -104,6 +105,52 @@ func TestBuildContextTree(t *testing.T) {
 	}
 	if got["app.py"].body != "generated" {
 		t.Fatalf("generated file must replace the tree file: %+v", got["app.py"])
+	}
+}
+
+// TestBuildContextModTimeFollowsContent checks that a context entry's ModTime
+// comes from its content: a BuildKit daemon keeps the copy of a file it
+// already holds when path, size, mode and ModTime match, so two states with
+// same-size overlays of the same name got the first state's file. The file's
+// own mtime is not used, so the context still depends on content only.
+func TestBuildContextModTimeFollowsContent(t *testing.T) {
+	modTimes := func(tree, generated string, mtime time.Time) map[string]time.Time {
+		t.Helper()
+		root := t.TempDir()
+		write(t, root, "SUMS", tree)
+		if err := os.Chtimes(filepath.Join(root, "SUMS"), mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+		bc := newBuildContext(root)
+		bc.add("overlay_0_SUMS", []byte(generated), 0)
+		s := bc.stream("Dockerfile")
+		got := map[string]time.Time{}
+		tr := tar.NewReader(s)
+		for {
+			h, err := tr.Next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got[h.Name] = h.ModTime
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	a := modTimes("AAAA", "aaaa", time.Unix(1000, 0))
+	b := modTimes("BBBB", "bbbb", time.Unix(1000, 0))
+	again := modTimes("AAAA", "aaaa", time.Unix(2000, 0))
+	for _, n := range []string{"SUMS", "overlay_0_SUMS"} {
+		if a[n].Equal(b[n]) {
+			t.Errorf("%s: same ModTime %v for different content of the same size", n, a[n])
+		}
+		if !a[n].Equal(again[n]) {
+			t.Errorf("%s: ModTime %v then %v for the same content", n, a[n], again[n])
+		}
 	}
 }
 
