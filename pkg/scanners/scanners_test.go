@@ -110,6 +110,7 @@ func TestResolveDir(t *testing.T) {
 	}
 	t.Setenv(Env, filepath.Join(dir, "missing"))
 	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
 	if ResolveDir("") != "" {
 		t.Fatal("expected none")
 	}
