@@ -196,7 +196,8 @@ func RawHTTP(ctx context.Context, host string, port int, method, path string, he
 	}
 	hdrs := []string{"Host: " + hostHdr, "User-Agent: " + UserAgent, "Accept: */*", "Connection: close"}
 	seen := map[string]bool{"host": true, "user-agent": true, "accept": true, "connection": true}
-	for k, v := range headers {
+	for _, k := range slices.Sorted(maps.Keys(headers)) {
+		v := headers[k]
 		lk := strings.ToLower(k)
 		if seen[lk] {
 			// explicit header overrides the default of the same name
@@ -532,7 +533,8 @@ func runHTTP(ctx context.Context, s *contract.HTTPProbe, t Target) (bool, string
 	if s.BodyAbsent != "" && matchDotAll(s.BodyAbsent, resp.Body) {
 		problems = append(problems, fmt.Sprintf("body unexpectedly ~ /%s/", s.BodyAbsent))
 	}
-	for name, pat := range s.HeaderMatches {
+	for _, name := range slices.Sorted(maps.Keys(s.HeaderMatches)) {
+		pat := s.HeaderMatches[name]
 		val, present := resp.Headers[strings.ToLower(name)]
 		switch {
 		case !present:

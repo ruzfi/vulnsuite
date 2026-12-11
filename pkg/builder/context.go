@@ -2,6 +2,8 @@ package builder
 
 import (
 	"archive/tar"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +15,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/ruzfi/vulnsuite/pkg/contract"
 )
@@ -133,7 +136,8 @@ func (m *buildContext) writeTar(w io.Writer, dockerfile string) error {
 	sort.Strings(names)
 	for _, n := range names {
 		f := m.files[n]
-		if err := tw.WriteHeader(&tar.Header{Name: n, Mode: f.mode, Size: int64(len(f.data)), Typeflag: tar.TypeReg}); err != nil {
+		sum := sha256.Sum256(f.data)
+		if err := tw.WriteHeader(&tar.Header{Name: n, Mode: f.mode, Size: int64(len(f.data)), ModTime: contentModTime(sum[:]), Typeflag: tar.TypeReg}); err != nil {
 			return err
 		}
 		if _, err := tw.Write(f.data); err != nil {
@@ -182,8 +186,10 @@ func (m *buildContext) walkTree(tw *tar.Writer, ign *dockerignore, keep map[stri
 		if err != nil {
 			return err
 		}
-		// No ModTime: the context (and so the build cache) depends on content only.
+		// ModTime comes from the content, not the file: the context (and so
+		// the build cache) depends on content only.
 		hdr := &tar.Header{Name: name, Mode: int64(contextPerm(info.Mode().Perm(), runtime.GOOS))}
+		var f *os.File
 		switch {
 		case info.IsDir():
 			hdr.Typeflag, hdr.Name = tar.TypeDir, name+"/"
@@ -195,6 +201,18 @@ func (m *buildContext) walkTree(tw *tar.Writer, ign *dockerignore, keep map[stri
 			hdr.Typeflag, hdr.Linkname, hdr.Mode = tar.TypeSymlink, filepath.ToSlash(target), 0o777
 		case info.Mode().IsRegular():
 			hdr.Typeflag, hdr.Size = tar.TypeReg, info.Size()
+			if f, err = os.Open(p); err != nil {
+				return err
+			}
+			defer f.Close()
+			h := sha256.New()
+			if _, err := io.CopyN(h, f, hdr.Size); err != nil {
+				return err
+			}
+			hdr.ModTime = contentModTime(h.Sum(nil))
+			if _, err := f.Seek(0, io.SeekStart); err != nil {
+				return err
+			}
 		default:
 			return nil // devices, sockets, pipes are not carried
 		}
@@ -204,14 +222,18 @@ func (m *buildContext) walkTree(tw *tar.Writer, ign *dockerignore, keep map[stri
 		if hdr.Typeflag != tar.TypeReg {
 			return nil
 		}
-		f, err := os.Open(p)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
 		_, err = io.CopyN(tw, f, hdr.Size)
 		return err
 	})
+}
+
+// contentModTime is a context entry's ModTime, taken from its content's
+// SHA-256 in whole seconds. A BuildKit daemon syncs a build context
+// incrementally and keeps a file whose path, size, mode and ModTime match the
+// copy it already holds, so a fixed ModTime let a same-size file with other
+// content (another state's overlay) reach the build stale.
+func contentModTime(sum []byte) time.Time {
+	return time.Unix(int64(binary.BigEndian.Uint32(sum)), 0)
 }
 
 // holdsKept reports whether dir is a parent directory of a kept path.
