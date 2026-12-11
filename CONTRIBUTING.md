@@ -21,7 +21,7 @@ installs it in CI). With `GOTOOLCHAIN=auto` (the default) a newer local Go,
 e.g. an unpatched 1.27.x, builds with its own standard library instead and can
 carry CVEs a later point release fixed. Keep your Go at its latest patch
 release, or build with `GOTOOLCHAIN=<the toolchain line> make build` (e.g.
-`GOTOOLCHAIN=go1.26.11`) to match the release; `govulncheck ./...` checks it.
+`GOTOOLCHAIN=go1.26.12`) to match the release; `govulncheck ./...` checks it.
 The module depends on `github.com/goccy/go-yaml` and the official Moby SDK
 (`github.com/moby/moby/client` + `api`); please don't add more without a
 discussion. Anything that needs a different backend implements
