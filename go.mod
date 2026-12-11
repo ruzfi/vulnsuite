@@ -2,7 +2,7 @@ module github.com/ruzfi/vulnsuite
 
 go 1.26.0
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/containerd/errdefs v1.0.0
