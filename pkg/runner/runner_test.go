@@ -54,7 +54,7 @@ func TestRunningCarriesHostBinding(t *testing.T) {
 
 func TestRemoteDaemonHostClassification(t *testing.T) {
 	remote := []string{"tcp://10.0.0.5:2375", "ssh://user@box", "tcp://host.example:2376", "https://10.1.2.3:2376"}
-	local := []string{"", "unix:///var/run/docker.sock", "npipe:////./pipe/docker_engine", "tcp://127.0.0.1:2375", "tcp://localhost:2375", "tcp://[::1]:2375"}
+	local := []string{"", "unix:///var/run/docker.sock", "npipe:////./pipe/docker_engine", "tcp://127.0.0.1:2375", "tcp://localhost:2375", "tcp://[::1]:2375", "tcp://LOCALHOST:2375", "tcp://[::1]"}
 	for _, h := range remote {
 		if !remoteDaemonHost(h) {
 			t.Errorf("%q should be remote", h)

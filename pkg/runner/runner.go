@@ -920,7 +920,7 @@ func remoteDaemonHost(host string) bool {
 		if h, _, err := net.SplitHostPort(rest); err == nil {
 			hostOnly = h
 		}
-		return !isLoopbackHost(hostOnly)
+		return !isLoopbackHost(strings.TrimSuffix(strings.TrimPrefix(hostOnly, "["), "]"))
 	default: // unix, npipe, fd, ...
 		return false
 	}
@@ -928,7 +928,7 @@ func remoteDaemonHost(host string) bool {
 
 // isLoopbackHost reports whether host names the local machine's loopback.
 func isLoopbackHost(host string) bool {
-	if host == "localhost" {
+	if strings.EqualFold(host, "localhost") {
 		return true
 	}
 	ip := net.ParseIP(host)

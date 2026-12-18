@@ -715,7 +715,9 @@ func drain(ctx context.Context, msgs iter.Seq2[streamMessage, error], out io.Wri
 			failed = err
 			return false
 		}
-		if out != nil && m.Status != "" && m.Progress == nil {
+		// dockerd sends "progressDetail":{} with every per-layer status; only
+		// one with counters is a progress tick.
+		if out != nil && m.Status != "" && (m.Progress == nil || (m.Progress.Current == 0 && m.Progress.Total == 0)) {
 			line := m.Status
 			if m.ID != "" {
 				line = m.ID + ": " + line

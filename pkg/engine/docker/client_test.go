@@ -140,3 +140,24 @@ func TestNegotiationRetriesAfterDialFailure(t *testing.T) {
 		t.Errorf("a failed ping must not fix the version (got %q)", c.version)
 	}
 }
+
+// A progress tick is told by its progressDetail counters: daemons since API
+// 1.48 send no "progress" text, and a per-layer status carries an empty
+// progressDetail.
+func TestDrainStreamDropsProgressTicks(t *testing.T) {
+	in := `{"status":"Pulling fs layer","progressDetail":{},"id":"aaaa"}
+{"status":"Pulling fs layer","progressDetail":{},"id":"bbbb"}
+{"status":"Downloading","progressDetail":{"current":1,"total":4},"id":"aaaa"}
+{"status":"Downloading","progressDetail":{"current":1,"total":4},"id":"bbbb"}
+{"status":"Downloading","progressDetail":{"current":2,"total":4},"id":"aaaa"}
+{"status":"Downloading","progressDetail":{"current":2,"total":4},"progress":"[=> ] 2B/4B","id":"bbbb"}
+{"status":"Download complete","progressDetail":{"hidecounts":true},"id":"aaaa"}
+`
+	var out strings.Builder
+	if err := drainStream(strings.NewReader(in), &out); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := out.String(), "aaaa: Pulling fs layer\nbbbb: Pulling fs layer\naaaa: Download complete\n"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

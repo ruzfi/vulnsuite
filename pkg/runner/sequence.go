@@ -155,6 +155,9 @@ func (x *sequenceExec) run(ctx context.Context, s *contract.SequenceProbe) probe
 	if len(attempts) > 0 && ctx.Err() == nil {
 		if restarted, seeds, err := x.ensureRunning(ctx); err != nil {
 			detail += "; afterwards " + err.Error()
+			if x.h.Ready {
+				x.h.Ready, x.h.ReadyDetail = false, err.Error()
+			}
 		} else if restarted {
 			detail += "; the target was restarted afterwards"
 			if note := restartSeedNote(seeds); note != "" {
