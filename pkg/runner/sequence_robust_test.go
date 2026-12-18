@@ -185,6 +185,9 @@ func TestSequenceRestartAfterwardsFails(t *testing.T) {
 	if !r.OK || !strings.Contains(r.Detail, "afterwards the target exited with code 1 and could not be started again") {
 		t.Fatalf("%+v", r)
 	}
+	if f.h.Ready || !strings.Contains(f.h.ReadyDetail, "could not be started again") || f.h.Problem() == "" {
+		t.Fatalf("ready=%v detail=%q problem=%q", f.h.Ready, f.h.ReadyDetail, f.h.Problem())
+	}
 }
 
 // #131 item 4: a report file already past the read cap when the attempt

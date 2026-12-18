@@ -347,6 +347,12 @@ type streamMessage struct {
 		Message string `json:"message"`
 	} `json:"errorDetail"`
 	Aux json.RawMessage `json:"aux"`
+	// ProgressDetail carries a progress tick's counters; daemons since API
+	// 1.48 send no "progress" text with it.
+	ProgressDetail struct {
+		Current int64 `json:"current"`
+		Total   int64 `json:"total"`
+	} `json:"progressDetail"`
 }
 
 // err returns the failure m reports, or nil. Daemons have sent it in two
@@ -395,7 +401,7 @@ func drainStream(r io.Reader, out io.Writer) error {
 			if m.ID != "" {
 				line = m.ID + ": " + line
 			}
-			if line != lastStatus && m.Progress == "" {
+			if line != lastStatus && m.Progress == "" && m.ProgressDetail.Current == 0 && m.ProgressDetail.Total == 0 {
 				io.WriteString(out, line+"\n")
 				lastStatus = line
 			}
