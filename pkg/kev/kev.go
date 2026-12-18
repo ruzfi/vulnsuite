@@ -241,6 +241,9 @@ func Resolve(ctx context.Context, opts Options) (Set, Source, error) {
 		if cacheSet, cf, cacheLoadErr = loadCache(cachePath); cacheLoadErr == nil {
 			cacheSrc = Source{Origin: OriginCache, Path: cachePath, Fetched: cf.Fetched,
 				CatalogVersion: cf.CatalogVersion, AsOf: asOf(cf.CatalogVersion, cf.Fetched)}
+		} else if !os.IsNotExist(cacheLoadErr) {
+			// A truncated or unreadable cache is treated as missing.
+			opts.warn("ignoring KEV cache %s: %v (run with -refresh-kev to rebuild it)", cachePath, cacheLoadErr)
 		}
 	}
 
@@ -270,9 +273,6 @@ func Resolve(ctx context.Context, opts Options) (Set, Source, error) {
 	// Fallback: the cache.
 	if cacheLoadErr == nil {
 		return cacheSet, cacheSrc, nil
-	} else if !os.IsNotExist(cacheLoadErr) {
-		// A truncated or unreadable cache is treated as missing.
-		opts.warn("ignoring KEV cache %s: %v (run with -refresh-kev to rebuild it)", cachePath, cacheLoadErr)
 	}
 
 	// Offline, no source: an empty set. The caller warns; --kev matches nothing.

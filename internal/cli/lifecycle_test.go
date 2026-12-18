@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -220,5 +221,44 @@ func TestHoldTeardownReportsErrors(t *testing.T) {
 	if code == ExitOK || !strings.Contains(errOut, "could not tear down aaa1") || !strings.Contains(errOut, "removal timed out") ||
 		!strings.Contains(errOut, "vulnsuite stop") {
 		t.Fatalf("teardown failure not reported: %d\n%s\n%s", code, out, errOut)
+	}
+}
+
+// A foreground run whose -targets-file cannot be written tears its batch
+// down instead of exiting with the containers left up.
+func TestRunTargetsFileWriteFailureTearsDown(t *testing.T) {
+	root := lifecycleTemplates(t, nil, "aaa", "bbb")
+	fe := lifecycleFake(t)
+	bad := filepath.Join(t.TempDir(), "nodir", "targets.txt")
+	code, out, errOut := run(t, fe, "-T", root, "run", "-t", "aaa", "-t", "bbb", "-expose", "host",
+		"-no-verify", "-ready-timeout", "1s", "-targets-file", bad)
+	if code == ExitOK || !strings.Contains(errOut, "targets.txt") {
+		t.Fatalf("run: %d\n%s\n%s", code, out, errOut)
+	}
+	if len(fe.Containers) != 0 {
+		t.Fatalf("failed run left %v", fe.Containers)
+	}
+}
+
+// stamp -json lists every selected target on an interrupt too: the ones the
+// loop never reached are failed as not attempted.
+func TestStampJSONInterruptedListsUnrunTargets(t *testing.T) {
+	root, _ := stampRoot(t)
+	fe := stampEngine(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	serve := fe.StartFn
+	fe.StartFn = func(spec engine.ContainerSpec) error {
+		cancel() // Ctrl-C while the first target is starting
+		return serve(spec)
+	}
+	var out, errOut bytes.Buffer
+	code := mainWithEngine(ctx, fe, []string{"-T", root, "-json", "stamp", "-expose", "host", "-all", "-dry-run"}, &out, &errOut)
+	var res []stampResult
+	if err := json.Unmarshal(out.Bytes(), &res); code == ExitOK || err != nil || len(res) != 2 {
+		t.Fatalf("stamp -json: %d %v\n%s\n%s", code, err, out.String(), errOut.String())
+	}
+	if res[1].Outcome != stampFailed || res[1].Detail != "not attempted: interrupted" {
+		t.Fatalf("unrun target: %+v", res[1])
 	}
 }
