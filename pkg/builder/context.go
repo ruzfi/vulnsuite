@@ -155,6 +155,13 @@ func (m *buildContext) writeTar(w io.Writer, dockerfile string) error {
 // but not hashed could change the image without changing its tag.
 func (m *buildContext) walkTree(tw *tar.Writer, ign *dockerignore, keep map[string]bool) error {
 	root := m.root
+	// The directories above the current path, with what .dockerignore
+	// matched for each.
+	type ignoredDir struct {
+		prefix  string
+		matched []bool
+	}
+	var parents []ignoredDir
 	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -170,7 +177,18 @@ func (m *buildContext) walkTree(tw *tar.Writer, ign *dockerignore, keep map[stri
 		if d.IsDir() && d.Name() == ".git" {
 			return filepath.SkipDir
 		}
-		if !keep[name] && ign.excludes(name) {
+		for len(parents) > 0 && !strings.HasPrefix(name, parents[len(parents)-1].prefix) {
+			parents = parents[:len(parents)-1]
+		}
+		var parent []bool
+		if len(parents) > 0 {
+			parent = parents[len(parents)-1].matched
+		}
+		excluded, matched := ign.excludesIn(name, parent)
+		if d.IsDir() {
+			parents = append(parents, ignoredDir{prefix: name + "/", matched: matched})
+		}
+		if !keep[name] && excluded {
 			// An excluded directory is still walked when it holds a kept
 			// file (the Docker CLI adds "!<dockerfile>" to the excludes, so
 			// "docker" in .dockerignore does not drop docker/Dockerfile).

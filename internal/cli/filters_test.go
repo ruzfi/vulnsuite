@@ -142,3 +142,18 @@ func TestScannerDirFlagsMustBeDirectories(t *testing.T) {
 		t.Fatalf("info with an empty checkout: %d\n%s\n%s", code, out, errOut)
 	}
 }
+
+// A selection that resolves to no templates fails validate, as it fails
+// build and stamp; stop says there was nothing to stop.
+func TestEmptySelectionValidateAndStop(t *testing.T) {
+	root := copyTemplates(t, fixtures(t))
+	writeFile(t, filepath.Join(root, "suites", "empty.txt"), "# todo\n")
+	code, out, errOut := run(t, nil, "-T", root, "validate", "-allow-unpinned", "-t", "suite:empty")
+	if code != ExitFail || !strings.Contains(errOut, "nothing to validate") {
+		t.Fatalf("validate: %d\n%s\n%s", code, out, errOut)
+	}
+	code, out, errOut = run(t, enginetest.New(), "-T", root, "stop", "-t", "suite:empty")
+	if code != ExitOK || !strings.Contains(out, "nothing to stop") {
+		t.Fatalf("stop: %d\n%s\n%s", code, out, errOut)
+	}
+}

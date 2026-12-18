@@ -189,7 +189,7 @@ Preflight decisions (`vulnsuite run` / `build`):
 | host arch not in `arch`, `emulation` true, linux host | emulated (`--platform linux/<arch>`, with a warning): images are pulled, built and run for that platform, sidecars included |
 | host arch not in `arch`, `emulation` false | skip (reason) |
 | `kvm: true` on a non-`linux/amd64` host | skip (reason) |
-| `host_os` set and the daemon OS is not in it | skip (reason) |
+| the daemon OS is not in `host_os` (default `[linux]`) | skip (reason) |
 | `cpu_flags` set, host arch not in `arch` | skip (reason): `cpu_flags` imply no emulation, since qemu does not provide them |
 | `cpu_flags` set, native, the daemon lacks some | skip, naming them: `needs CPU flags [avx512vbmi]; daemon has avx512f,avx512bw,bmi2` |
 | `cpu_flags` set, native, the daemon's flags cannot be read | skip (reason, with the error) |

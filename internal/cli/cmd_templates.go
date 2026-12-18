@@ -524,6 +524,11 @@ func cmdValidate() *Command {
 			if err != nil {
 				return err
 			}
+			if len(paths) == 0 {
+				// As build and stamp: a selection that matches nothing is a
+				// failure, not a pass that validated nothing.
+				return fmt.Errorf("nothing to validate")
+			}
 			cs, loadErrs := store.LoadMany(paths)
 			v := &validator.Validator{
 				AllowUnpinned: allowUnpinned,
