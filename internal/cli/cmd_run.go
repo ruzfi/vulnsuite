@@ -777,7 +777,7 @@ func cmdStop() *Command {
 					g.errorf("warning: %v; stopping %s by its declared id\n", le, id)
 					ids = append(ids, id)
 				}
-				if len(ids) == 0 {
+				if len(ids) == 0 && len(stopErrs) > 0 {
 					return errors.Join(stopErrs...)
 				}
 			} else {

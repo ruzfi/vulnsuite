@@ -101,16 +101,40 @@ func parseDockerignore(data []byte) (*dockerignore, error) {
 
 // excludes reports whether the slash-separated context path is ignored.
 func (d *dockerignore) excludes(name string) bool {
+	excluded, _ := d.excludesIn(name, nil)
+	return excluded
+}
+
+// excludesIn is excludes during a walk of the context, as Docker decides it
+// (a port of PatternMatcher.MatchesUsingParentResults, which the Docker CLI's
+// and BuildKit's walkers call): parent is what excludesIn returned as matched
+// for the path's directory, nil when the path has none or it is not known.
+// A rule that matched the directory matches the path; any other rule is
+// tried on the path itself only, and only when it could change the outcome
+// so far, so "**/*.md" then "!docs" still excludes docs/a.md.
+func (d *dockerignore) excludesIn(name string, parent []bool) (excluded bool, matched []bool) {
 	if d == nil {
-		return false
+		return false, nil
 	}
-	excluded := false
-	for _, r := range d.rules {
-		if r.matches(name) {
+	matched = make([]bool, len(d.rules))
+	for i, r := range d.rules {
+		match := parent != nil && parent[i]
+		if !match {
+			if r.exception != excluded {
+				continue
+			}
+			if parent == nil {
+				match = r.matches(name)
+			} else {
+				match = r.match(name)
+			}
+		}
+		matched[i] = match
+		if match {
 			excluded = !r.exception
 		}
 	}
-	return excluded
+	return excluded, matched
 }
 
 // matches is true when the pattern matches name or one of its parents

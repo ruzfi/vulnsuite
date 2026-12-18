@@ -435,3 +435,31 @@ func TestBakeEnvDotSlashDockerfileOneEntry(t *testing.T) {
 		t.Fatalf("Dockerfile entries %q, body %q", names, body)
 	}
 }
+
+// The walk decides as Docker's does (MatchesUsingParentResults): an exception
+// that names a directory does not bring back a file in it that a pattern
+// excludes on its own name, and a file an exception brought back stays in
+// when a later pattern matches only its directory.
+func TestBuildContextIgnoreFollowsDockerWalk(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, ".dockerignore", "**/*.md\n!docs\nbuild\n!build/keep\n**/build\n")
+	write(t, root, "Dockerfile", "FROM scratch\n")
+	write(t, root, "docs/a.md", "x")
+	write(t, root, "docs/a.txt", "x")
+	write(t, root, "build/keep", "x")
+	write(t, root, "build/drop", "x")
+	s := newBuildContext(root).stream("Dockerfile")
+	got := readTar(t, s)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for n := range got {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	want := []string{".dockerignore", "Dockerfile", "build/keep", "docs/", "docs/a.txt"}
+	if strings.Join(names, " ") != strings.Join(want, " ") {
+		t.Fatalf("context:\n got  %v\n want %v", names, want)
+	}
+}
