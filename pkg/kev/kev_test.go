@@ -368,3 +368,23 @@ func TestRefreshWithoutCacheDir(t *testing.T) {
 		t.Fatalf("warnings = %q", warned)
 	}
 }
+
+// A cache that cannot be read is reported even when the checkout's snapshot
+// is the source, so the user learns the -refresh-kev result is gone.
+func TestCorruptCacheWarnsWhenSnapshotIsUsed(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "data", "cisa-kev.txt"), "CVE-2021-41773\n")
+	cache := t.TempDir()
+	writeFile(t, filepath.Join(cache, "cisa-kev.json"), `{"fetched":"x","cves":["CVE-2021-`)
+	var warned []string
+	_, src, err := Resolve(context.Background(), Options{
+		TemplatesDir: dir, CacheDir: cache,
+		Warn: func(m string) { warned = append(warned, m) },
+	})
+	if err != nil || src.Origin != OriginTemplates {
+		t.Fatalf("src=%+v err=%v", src, err)
+	}
+	if len(warned) != 1 || !strings.Contains(warned[0], "ignoring KEV cache") {
+		t.Fatalf("warnings = %q", warned)
+	}
+}

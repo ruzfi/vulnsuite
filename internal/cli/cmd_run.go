@@ -585,6 +585,9 @@ Exposure modes:
 					}
 				}
 				if err := os.WriteFile(targetsFile, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+					if !detach {
+						err = errors.Join(err, teardown(ctx, g, r, handles))
+					}
 					return err
 				}
 				g.printf("\nwrote %s (%d targets)\n", targetsFile, len(lines))
