@@ -553,6 +553,9 @@ func (c *Contract) checkStructure(present map[string]any, sidecarKeys []map[stri
 		}
 		seenPort[p.Container] = true
 	}
+	if err := checkCommand("service/command", s.Command); err != nil {
+		return err
+	}
 	if err := checkEnvKeys("service/environment", s.Environment); err != nil {
 		return err
 	}
@@ -625,6 +628,9 @@ func (c *Contract) checkStructure(present map[string]any, sidecarKeys []map[stri
 			return se(loc+"/digest", "must look like sha256:<64 hex>")
 		}
 		if err := checkImageRef(loc+"/image", sc.Image); err != nil {
+			return err
+		}
+		if err := checkCommand(loc+"/command", sc.Command); err != nil {
 			return err
 		}
 		if err := checkEnvKeys(loc+"/environment", sc.Environment); err != nil {
@@ -705,6 +711,9 @@ func (c *Contract) checkStructure(present map[string]any, sidecarKeys []map[stri
 			if err := CheckEnv(k, st.Environment[k]); err != nil {
 				return se(loc+"/environment", "%v", err)
 			}
+		}
+		if err := checkCommand(loc+"/command", st.Command); err != nil {
+			return err
 		}
 		scNames := make([]string, 0, len(st.Sidecars))
 		for scName := range st.Sidecars {
@@ -878,6 +887,16 @@ func checkEnvKeys(loc string, env map[string]string) error {
 		if err := CheckEnvKey(k); err != nil {
 			return se(loc, "%v", err)
 		}
+	}
+	return nil
+}
+
+// checkCommand rejects a command whose program (the string form, or the
+// list's first element) is empty: it would replace the image's command, and
+// in a state the service's too, with one that cannot be started.
+func checkCommand(loc string, cmd []string) error {
+	if len(cmd) > 0 && cmd[0] == "" {
+		return se(loc, "the program (the string, or the list's first element) must not be empty; leave the key out for the image's command")
 	}
 	return nil
 }

@@ -394,6 +394,10 @@ func (v *Validator) filesExist(c *contract.Contract) []Finding {
 					"build context " + c.Base.Context + " not found in the template folder"})
 				break
 			}
+			if holdsContract(ctx, c) {
+				out = append(out, Finding{Warning, c.ID(), "contract-in-context",
+					"build context " + c.Base.Context + contractInContext})
+			}
 			df := c.Base.DockerfilePath()
 			// A state may overlay its own Dockerfile into the context (the
 			// builder reads generated files first), so the context needs one
@@ -442,6 +446,10 @@ func (v *Validator) filesExist(c *contract.Contract) []Finding {
 				what + " " + sc.Build.Context + " not found in the template folder"})
 			continue
 		}
+		if holdsContract(ctx, c) {
+			out = append(out, Finding{Warning, c.ID(), "contract-in-context",
+				what + " " + sc.Build.Context + contractInContext})
+		}
 		df := sc.Build.DockerfilePath()
 		p, err := contract.ConfinedPath(ctx, df)
 		if errors.Is(err, contract.ErrPathEscapes) {
@@ -473,6 +481,24 @@ func (v *Validator) filesExist(c *contract.Contract) []Finding {
 		}
 	}
 	return out
+}
+
+// contractInContext ends a contract-in-context finding.
+const contractInContext = " holds the contract file, which is then part of the image's content hash: `vulnsuite stamp` writes verified_on into it, so the image it has just verified gets another tag and is built again; move the Dockerfile and its files into a folder of their own (e.g. src)"
+
+// holdsContract reports whether the build context ctx (resolved, as
+// TemplatePath returns it) contains the file c was loaded from. The content
+// hash covers every file of a context, the contract included.
+func holdsContract(ctx string, c *contract.Contract) bool {
+	if c.SourcePath == "" {
+		return false
+	}
+	file, err := filepath.EvalSymlinks(c.SourcePath)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(ctx, file)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // overlaysFile reports whether st overlays a file at the build-context path
@@ -570,6 +596,7 @@ func (v *Validator) verify(c *contract.Contract) []Finding {
 				name + ": no verify probe; you cannot confirm the target is actually in this state"})
 		}
 		for i, p := range st.Verify {
+			out = append(out, ignoredFields(c.ID(), fmt.Sprintf("%s: verify probe #%d", name, i+1), p.HTTP, p.TCP, p.Net)...)
 			switch p.Kind() {
 			case "http":
 				h := p.HTTP
@@ -621,6 +648,8 @@ func (v *Validator) verify(c *contract.Contract) []Finding {
 				}
 			case "sequence":
 				for j, step := range p.Sequence.Steps {
+					out = append(out, ignoredFields(c.ID(), fmt.Sprintf("%s: verify probe #%d step #%d (%s)", name, i+1, j+1, step.Kind()),
+						step.HTTP, step.TCP, step.Net)...)
 					for _, re := range sequenceStepRegexes(step) {
 						if _, err := regexp.Compile(re); err != nil {
 							out = append(out, Finding{Error, c.ID(), "bad-regex",
@@ -628,6 +657,42 @@ func (v *Validator) verify(c *contract.Contract) []Finding {
 						}
 					}
 				}
+			}
+		}
+	}
+	return out
+}
+
+// ignoredFields reports the fields of an http, tcp or net probe (a verify
+// probe or a sequence step; the ones not of that kind are nil) that the
+// prober never reads because another field decides first. An assertion that
+// is never checked is an error: the probe claims more than it proves.
+func ignoredFields(id, where string, h *contract.HTTPProbe, t *contract.TCPProbe, n *contract.NetProbe) []Finding {
+	var out []Finding
+	add := func(level Level, rule, format string, args ...any) {
+		out = append(out, Finding{level, id, rule, where + ": " + fmt.Sprintf(format, args...)})
+	}
+	if h != nil && h.Path != "" && h.RawPath != "" {
+		add(Warning, "ignored-field", "http sets both path and raw_path; raw_path is sent and path is ignored, so drop one")
+	}
+	if t != nil && t.Closed {
+		if t.BannerMatches != "" {
+			add(Error, "ignored-assertion", "tcp sets closed: true with banner_matches, which is never checked (a closed port sends no banner); drop one, or split them into two probes")
+		}
+		if t.Send != "" {
+			add(Warning, "ignored-field", "tcp sets closed: true with send, which is never sent; drop one")
+		}
+	}
+	if n != nil {
+		for i, st := range n.Steps {
+			if !st.NoRead {
+				continue
+			}
+			if st.Expect != "" || st.ExpectAbsent != "" {
+				add(Error, "ignored-assertion", "net step #%d sets no_read: true with expect or expect_absent, which is never checked (nothing is read); drop no_read, or assert in a later step", i+1)
+			}
+			if st.Read != 0 {
+				add(Warning, "ignored-field", "net step #%d sets no_read: true with read, which is ignored; drop one", i+1)
 			}
 		}
 	}

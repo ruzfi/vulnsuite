@@ -92,6 +92,64 @@ func TestStampKeepsCRLF(t *testing.T) {
 	}
 }
 
+func TestStampKeepsEachLineEnding(t *testing.T) {
+	block := func(nl string) string {
+		return "  verified_on:" + nl + "    date: \"2026-11-21\"" + nl + "    vulnsuite: v0.4.0" + nl +
+			"    host: linux/amd64" + nl + "    cpu_flags: [avx512vbmi]" + nl + "    states: [vulnerable]" + nl
+	}
+	tags := "  tags: [java, \"quoted\"]\n"
+	crlf := strings.ReplaceAll(stampDoc, "\n", "\r\n")
+	for _, tc := range []struct{ name, doc, want string }{
+		// one CRLF line in an LF file stays the only one
+		{"one CRLF line", strings.Replace(stampDoc, "kind: Target\n", "kind: Target\r\n", 1),
+			strings.Replace(strings.Replace(stampDoc, "kind: Target\n", "kind: Target\r\n", 1), tags, tags+block("\n"), 1)},
+		// the new lines take the ending of the metadata: line
+		{"CRLF metadata line", strings.Replace(stampDoc, "metadata:\n", "metadata:\r\n", 1),
+			strings.Replace(strings.Replace(stampDoc, "metadata:\n", "metadata:\r\n", 1), tags, tags+block("\r\n"), 1)},
+		// the rewritten verification line keeps its own
+		{"one LF line in a CRLF file", strings.Replace(crlf, "VBMI\r\n", "VBMI\n", 1),
+			strings.Replace(strings.Replace(crlf, "VBMI\r\n", "VBMI\n", 1), "  tags: [java, \"quoted\"]\r\n", "  tags: [java, \"quoted\"]\r\n"+block("\r\n"), 1)},
+	} {
+		out, err := Stamp([]byte(tc.doc), stampVO)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		want := strings.Replace(tc.want, "verification: unverified  # needs AVX-512 VBMI", "verification: verified", 1)
+		if string(out) != want {
+			t.Errorf("%s: got:\n%q\nwant:\n%q", tc.name, out, want)
+		}
+	}
+}
+
+func TestStampFileWithoutFinalLineBreak(t *testing.T) {
+	// metadata is the last block and its last line has no line break
+	head := "apiVersion: vulnsuite/v1\nkind: Target\nbase: { kind: image, image: nginx:1 }\n" +
+		"service: { ports: [ { container: 80, protocol: http } ] }\n" +
+		"states:\n  vulnerable: { verify: [ { http: { path: /, status: 200 } } ] }\n" +
+		"metadata:\n  id: demo-stamp\n  summary: x"
+	vo := stampVO
+	vo.CPUFlags = nil
+	run := "\n  verified_on:\n    date: \"2026-11-21\"\n    vulnsuite: v0.4.0\n    host: linux/amd64\n    states: [vulnerable]"
+	for _, nl := range []string{"\n", "\r\n"} {
+		doc := strings.ReplaceAll(head, "\n", nl)
+		out, err := Stamp([]byte(doc), vo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := doc + strings.ReplaceAll(run, "\n", nl); string(out) != want {
+			t.Errorf("insert, %q: got:\n%q\nwant:\n%q", nl, out, want)
+		}
+		// stamped again, the run at the end of the file is replaced in place
+		again, err := Stamp(out, vo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(again) != string(out) {
+			t.Errorf("replace, %q: got:\n%q\nwant:\n%q", nl, again, out)
+		}
+	}
+}
+
 func TestStampRefusesFlowMetadata(t *testing.T) {
 	doc := `apiVersion: vulnsuite/v1
 kind: Target

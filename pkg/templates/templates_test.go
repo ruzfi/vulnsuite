@@ -147,6 +147,27 @@ func TestUpdateArchiveRefUsesGenericZipURL(t *testing.T) {
 	}
 }
 
+func TestUpdateArchiveEscapesRefAndRepo(t *testing.T) {
+	// '#' would start a fragment and '?' a query, fetching another ref; a
+	// bare '%' would not parse as a URL at all.
+	for _, ref := range []string{"fix#12", "what?x", "100%", "a b", "v1.0+build", "feature/x#1"} {
+		dir := filepath.Join(t.TempDir(), "tpl")
+		s := serveArchive(t, http.StatusOK, templatesZip(t))
+		o := opts(dir, s)
+		o.Ref, o.Repo = ref, "acme/t#pl"
+		_, version, err := Update(context.Background(), o)
+		if err != nil {
+			t.Fatalf("ref %s: %v", ref, err)
+		}
+		if p := s.requests(); len(p) != 1 || p[0] != "/acme/t#pl/zip/"+ref {
+			t.Fatalf("ref %s: requests %v", ref, p)
+		}
+		if !strings.HasPrefix(version, "acme/t#pl@"+ref+" ") {
+			t.Fatalf("ref %s: version %q", ref, version)
+		}
+	}
+}
+
 func TestUpdateRefusesUnrelatedDirectory(t *testing.T) {
 	dir := t.TempDir()
 	keep := filepath.Join(dir, "important.txt")

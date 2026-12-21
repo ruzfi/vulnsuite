@@ -669,3 +669,102 @@ func TestBadHeaderRegexOrderIsStable(t *testing.T) {
 		}
 	}
 }
+
+// A probe field the prober never reads is reported: an assertion that is
+// never checked as an error, any other field as a warning.
+func TestIgnoredProbeFields(t *testing.T) {
+	const patched = `[ { http: { path: /, status_in: [404] } } ]`
+	seq := func(step string) string {
+		return `[ { sequence: { steps: [ ` + step + `, { expect_log: "x" } ] } } ]`
+	}
+	cases := []struct {
+		name, verify string
+		want         map[string]Level
+		in           string // a substring of the finding's message
+	}{
+		{"no_read with expect", `[ { net: { steps: [ { expect: "220" }, { send: "x", no_read: true, expect: "250" } ] } } ]`,
+			map[string]Level{"ignored-assertion": Error}, "patched: verify probe #1: net step #2"},
+		{"no_read with expect_absent", `[ { net: { steps: [ { send: "x", no_read: true, expect_absent: "5" } ] } } ]`,
+			map[string]Level{"ignored-assertion": Error}, "net step #1"},
+		{"no_read with read", `[ { net: { steps: [ { send: "x", no_read: true, read: 10 }, { expect: "250" } ] } } ]`,
+			map[string]Level{"ignored-field": Warning}, "net step #1"},
+		{"no_read alone", `[ { net: { steps: [ { send: "x", no_read: true }, { expect: "250" } ] } } ]`, nil, ""},
+		{"closed with banner_matches", `[ { tcp: { port: 80, closed: true, banner_matches: "220" } } ]`,
+			map[string]Level{"ignored-assertion": Error}, "closed: true with banner_matches"},
+		{"closed with send", `[ { tcp: { port: 80, closed: true, send: "x" } } ]`,
+			map[string]Level{"ignored-field": Warning}, "closed: true with send"},
+		{"closed alone", `[ { tcp: { port: 80, closed: true } } ]`, nil, ""},
+		{"send and banner_matches", `[ { tcp: { port: 80, send: "x", banner_matches: "220" } } ]`, nil, ""},
+		{"path with raw_path", `[ { http: { path: /a, raw_path: /b, status_in: [404] } } ]`,
+			map[string]Level{"ignored-field": Warning}, "raw_path is sent"},
+		{"sequence net step", seq(`{ net: { steps: [ { send: "x", no_read: true, expect: "250" } ] } }`),
+			map[string]Level{"ignored-assertion": Error}, "patched: verify probe #1 step #1 (net): net step #1"},
+		{"sequence tcp step", seq(`{ tcp: { port: 80, closed: true, banner_matches: "220", send: "x" } }`),
+			map[string]Level{"ignored-assertion": Error, "ignored-field": Warning}, "step #1 (tcp)"},
+		{"sequence http step", seq(`{ http: { path: /a, raw_path: /b } }`),
+			map[string]Level{"ignored-field": Warning}, "step #1 (http)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := strings.Replace(base, patched, tc.verify, 1)
+			if doc == base {
+				t.Fatal("replacement did not apply")
+			}
+			fs := (&Validator{}).Check(parse(t, doc))
+			r := rules(fs)
+			for _, rule := range []string{"ignored-assertion", "ignored-field"} {
+				if r[rule] != tc.want[rule] {
+					t.Errorf("%s: got %q, want %q: %v", rule, r[rule], tc.want[rule], fs)
+				}
+				for _, f := range findingsFor(fs, rule) {
+					if !strings.Contains(f.Message, tc.in) {
+						t.Errorf("%s: message %q does not name %q", rule, f.Message, tc.in)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A build context that holds the contract makes the contract part of the
+// image's content hash, so stamping it changes the tag: a warning, for a
+// base context and for a sidecar's.
+func TestContractInContext(t *testing.T) {
+	buildBase := strings.Replace(base, "base: { kind: image, image: nginx:1, digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa }", "base: { kind: build, context: CTX }", 1)
+	if buildBase == base {
+		t.Fatal("replacement did not apply")
+	}
+	cases := []struct {
+		name, doc string
+		files     map[string]string
+		want      string // a substring of the one finding's message, "" for none
+	}{
+		{"base context is the folder", strings.Replace(buildBase, "CTX", ".", 1),
+			map[string]string{"Dockerfile": "FROM busybox\n"}, "build context . holds the contract file"},
+		{"base context is a subfolder", strings.Replace(buildBase, "CTX", "src", 1),
+			map[string]string{"src/Dockerfile": "FROM busybox\n"}, ""},
+		{"sidecar context is the folder", builtSidecarDoc("{ context: . }", ""),
+			map[string]string{"Dockerfile": "FROM busybox\n"}, "sidecar driver: build context . holds the contract file"},
+		{"sidecar context is a subfolder", builtSidecarDoc("{ context: sidecars/driver }", ""),
+			map[string]string{"sidecars/driver/Dockerfile": "FROM busybox\n"}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := parse(t, tc.doc)
+			c.SourcePath = filepath.Join(c.Folder, "contract.yaml")
+			tc.files["contract.yaml"] = tc.doc
+			writeFiles(t, c.Folder, tc.files)
+			fs := (&Validator{}).Check(c)
+			got := findingsFor(fs, "contract-in-context")
+			if tc.want == "" {
+				if len(got) > 0 {
+					t.Fatalf("unexpected %v", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Level != Warning || !strings.Contains(got[0].Message, tc.want) {
+				t.Fatalf("want one warning naming %q, got %v (all: %v)", tc.want, got, fs)
+			}
+		})
+	}
+}

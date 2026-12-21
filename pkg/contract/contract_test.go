@@ -287,3 +287,24 @@ func TestParseErrorsAreDeterministic(t *testing.T) {
 		}
 	}
 }
+
+// A command's program may not be empty, in either form; an empty argument
+// after it is an ordinary argument.
+func TestCommandProgramNotEmpty(t *testing.T) {
+	for cmd, ok := range map[string]bool{
+		`command: ""`:               false,
+		`command: [""]`:             false,
+		`command: ["", "-c"]`:       false,
+		`command: []`:               true,
+		`command: ["sh", "-c", ""]`: true,
+	} {
+		for _, doc := range []string{
+			strings.Replace(minimal, `command: "httpd-foreground"`, cmd, 1),
+			strings.Replace(minimal, "    image: httpd:2.4.51\n", "    image: httpd:2.4.51\n    "+cmd+"\n", 1),
+		} {
+			if _, err := Parse([]byte(doc)); (err == nil) != ok {
+				t.Errorf("%s: err = %v, want ok = %v", cmd, err, ok)
+			}
+		}
+	}
+}
