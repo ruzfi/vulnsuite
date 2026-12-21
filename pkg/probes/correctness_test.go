@@ -2,6 +2,7 @@ package probes
 
 import (
 	"context"
+	"math"
 	"net"
 	"strings"
 	"testing"
@@ -242,5 +243,77 @@ func TestProbePortMapTranslatesContainerPorts(t *testing.T) {
 	}
 	if got := FormatResults([]Result{{Skipped: true, Detail: "d"}}); got != "skip d" {
 		t.Errorf("FormatResults(skipped) = %q", got)
+	}
+}
+
+// An IPv6 literal is bracketed in the Host header on a default port too,
+// where the port is left out.
+func TestHostHeaderBracketsIPv6Literal(t *testing.T) {
+	l, err := net.Listen("tcp", "[::]:80")
+	if err != nil {
+		t.Skipf("cannot listen on [::]:80 here: %v", err)
+	}
+	defer l.Close()
+	got := make(chan string, 1)
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		buf := make([]byte, 4096)
+		n, _ := c.Read(buf)
+		got <- string(buf[:n])
+		_, _ = c.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"))
+	}()
+	if _, err := RawHTTP(context.Background(), "::1", 80, "GET", "/", nil, "", 2*time.Second, false); err != nil {
+		t.Skipf("cannot reach [::1]:80 here: %v", err)
+	}
+	if req := <-got; !strings.Contains(req, "\r\nHost: [::1]\r\n") {
+		t.Fatalf("request %q, want Host: [::1]", req)
+	}
+}
+
+// A net probe's dialogue log escapes the control bytes the target sent, so
+// they cannot drive the terminal the detail is printed on; CR and LF render
+// as before.
+func TestNetDialogueLogEscapesControlBytes(t *testing.T) {
+	if got, want := oneline("220 \x1b[2J\x1b]0;t\x07\tok\u009b\x7f\r\n"), `220 \x1b[2J\x1b]0;t\a`+"\t"+`ok\u009b\x7f\r\n`; got != want {
+		t.Fatalf("oneline = %q, want %q", got, want)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = c.Write([]byte("220 \x1b[2J ready\r\n"))
+		time.Sleep(time.Second)
+	}()
+	a := l.Addr().(*net.TCPAddr)
+	p := contract.Probe{Net: &contract.NetProbe{Steps: []contract.NetStep{{Send: "HI\x1b\r\n", Expect: "^221"}}, Timeout: 2}}
+	r := Run(context.Background(), p, Target{Host: a.IP.String(), Port: a.Port, Scheme: "http"})
+	if r.OK || strings.ContainsRune(r.Detail, '\x1b') || !strings.Contains(r.Detail, `> HI\x1b\r\n`) || !strings.Contains(r.Detail, `< 220 \x1b[2J ready\r\n`) {
+		t.Fatalf("detail %q", r.Detail)
+	}
+}
+
+// A timeout too large for a time.Duration is unbounded, not negative.
+func TestProbeTimeoutDoesNotOverflow(t *testing.T) {
+	for _, f := range []float64{1e10, 1e300, math.Inf(1)} {
+		if d := secs(f, time.Second); d != time.Duration(math.MaxInt64) {
+			t.Errorf("secs(%g) = %d, want the largest duration", f, d)
+		}
+	}
+	if d := secs(1.5, time.Second); d != 1500*time.Millisecond {
+		t.Errorf("secs(1.5) = %s", d)
+	}
+	if d := secs(0, 7*time.Second); d != 7*time.Second {
+		t.Errorf("secs(0) = %s, want the default", d)
 	}
 }
