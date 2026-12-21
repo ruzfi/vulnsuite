@@ -1,8 +1,9 @@
 // Package docker implements engine.Engine against the Docker Engine HTTP API,
 // spoken directly over the daemon socket with the standard library. It works
 // with Docker Engine, Docker Desktop, OrbStack, Colima and Podman's
-// Docker-compatible socket, and honours DOCKER_HOST, DOCKER_TLS_VERIFY,
-// DOCKER_CERT_PATH and docker contexts (DOCKER_CONTEXT / currentContext).
+// Docker-compatible socket, and honours DOCKER_HOST, DOCKER_TLS,
+// DOCKER_TLS_VERIFY, DOCKER_CERT_PATH and docker contexts (DOCKER_CONTEXT /
+// currentContext).
 package docker
 
 import (
@@ -98,7 +99,8 @@ func DefaultHost() string {
 
 // New connects to host. An empty host resolves like the docker CLI (see
 // ResolveEndpoint): DOCKER_HOST, then the docker context, then the local
-// socket. A tcp:// host uses TLS as DOCKER_TLS_VERIFY / DOCKER_CERT_PATH ask.
+// socket. A tcp:// host uses TLS as DOCKER_TLS / DOCKER_TLS_VERIFY /
+// DOCKER_CERT_PATH ask.
 func New(host string) (*Client, error) {
 	if host == "" {
 		ep, err := ResolveEndpoint()

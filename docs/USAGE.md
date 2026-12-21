@@ -50,8 +50,13 @@ to stderr.
 `-engine sdk|api` (or `$VULNSUITE_ENGINE`) picks the daemon client: the Moby
 SDK by default, or the built-in API client. Both follow the docker CLI's
 context (`DOCKER_CONTEXT`, else `currentContext` in `~/.docker/config.json`)
-when `DOCKER_HOST` is unset, and speak TLS to a `tcp://` daemon with
-`DOCKER_TLS_VERIFY` / `DOCKER_CERT_PATH` (`ca.pem`, `cert.pem`, `key.pem`).
+when `DOCKER_HOST` is unset, and speak TLS to a `tcp://` daemon when
+`DOCKER_TLS`, `DOCKER_TLS_VERIFY` or `DOCKER_CERT_PATH` is set (non-empty). The
+server certificate is verified only with `DOCKER_TLS_VERIFY`; `ca.pem`,
+`cert.pem` and `key.pem` are read from `DOCKER_CERT_PATH`, else from the docker
+config directory. (The docker CLI does not turn TLS on for `DOCKER_CERT_PATH`
+alone; vulnsuite does, like the Moby SDK.) An `https://` daemon address always
+uses TLS.
 Any other `-engine` value is a usage error (exit 2) for every command, `version`
 and `list` included. A bad `$VULNSUITE_ENGINE` is the same usage error, but only
 for a command that talks to the daemon: `-version`, `help`, `list`, `info`,

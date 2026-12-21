@@ -60,30 +60,35 @@ func parseDockerignore(data []byte) (*dockerignore, error) {
 		if line == "" {
 			continue
 		}
+		// Docker reads a line in two steps, and so does this: first
+		// ignorefile.ReadAll, which takes a leading "!" off, trims and cleans
+		// the rest ("/x" is "x", but "/" stays "/" and "." stays ".": neither
+		// matches a context path, so they exclude nothing) and puts the "!"
+		// back.
 		exception := strings.HasPrefix(line, "!")
 		if exception {
 			line = strings.TrimSpace(line[1:])
-			if line == "" {
-				// Docker refuses it rather than reading it as "everything".
-				return nil, fmt.Errorf(`.dockerignore line %d: illegal exclusion pattern: "!"`, n)
+		}
+		if line != "" {
+			line = path.Clean(filepath.ToSlash(line))
+			if len(line) > 1 && line[0] == '/' {
+				line = line[1:]
 			}
 		}
-		// As in Docker, "/x" is "x", but "/" stays "/" and "." stays ".":
-		// neither matches a context path, so they exclude nothing.
-		line = path.Clean(filepath.ToSlash(line))
-		if exception && line == "/" {
-			// Docker cleans "!/" to "!" and refuses it like a bare "!".
-			return nil, fmt.Errorf(`.dockerignore line %d: illegal exclusion pattern: "!"`, n)
+		if exception {
+			line = "!" + line
 		}
-		if len(line) > 1 && line[0] == '/' {
-			line = line[1:]
+		// Then patternmatcher.New, which trims and cleans the result once
+		// more before it reads the "!": "dist /" and "/ dist" are "dist",
+		// "./!b" and "/!b" are exceptions for "b" and not literal names, and
+		// "!/" is the bare "!" Docker refuses rather than reading it as
+		// "everything". What follows the "!" is not trimmed again.
+		if line = strings.TrimSpace(line); line == "" {
+			continue
 		}
-		if !exception && strings.HasPrefix(line, "!") {
-			// Docker reads the "!" once more after cleaning (ignorefile.ReadAll
-			// cleans, then patternmatcher.New strips a leading "!"), so
-			// "./!b" and "/!b" are exceptions for "b", not literal names. What
-			// follows that "!" is neither trimmed nor cleaned again.
-			exception = true
+		line = path.Clean(line)
+		exception = line[0] == '!'
+		if exception {
 			line = line[1:]
 			if line == "" {
 				return nil, fmt.Errorf(`.dockerignore line %d: illegal exclusion pattern: "!"`, n)
@@ -165,6 +170,9 @@ func (r ignoreRule) matches(name string) bool {
 //   - "[...]" is a regexp character class: "^" negates it and "!" is a
 //     literal ("[!a]*" matches "abc" and "!x", not "bcd");
 //   - "\" escapes the next character, as in a regexp;
+//   - "|", "{" and "}" are not escaped (patternmatcher's escape table drops
+//     them), so beside a wildcard they keep their regexp meaning: "x|*.go"
+//     matches every .go file;
 //   - a pattern made only of literal characters matches its exact path; one
 //     literal up to a trailing "**" matches by prefix, and one that is "**"
 //     followed by literal characters matches by suffix ("**foo" matches
@@ -213,7 +221,7 @@ func ignorePattern(p string) (func(string) bool, error) {
 		case ch == '?':
 			b.WriteString("[^/]")
 			kind = re
-		case strings.ContainsRune(`.+()|{}$`, ch):
+		case strings.ContainsRune(`.+()$`, ch):
 			b.WriteString(`\` + string(ch))
 		case ch == '\\':
 			// path.Match has refused a trailing "\".

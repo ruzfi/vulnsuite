@@ -42,7 +42,7 @@ type Engine struct {
 
 // New connects to host, negotiating the API version with the daemon. An
 // empty host resolves like the docker CLI and the built-in api engine:
-// DOCKER_HOST (with DOCKER_TLS_VERIFY / DOCKER_CERT_PATH), then the context
+// DOCKER_HOST (with DOCKER_TLS / DOCKER_TLS_VERIFY / DOCKER_CERT_PATH), then the context
 // named by DOCKER_CONTEXT or currentContext, then the local socket defaults
 // (including the Docker Desktop, OrbStack and Colima per-user sockets).
 func New(host string) (*Engine, error) {
@@ -72,15 +72,20 @@ func New(host string) (*Engine, error) {
 	return &Engine{cli: cli, host: cli.DaemonHost()}, nil
 }
 
-// endpointOpts turns a resolved endpoint into SDK options. Its TLS settings
-// apply to a tcp:// host only, as in the api engine; a socket ignores them.
+// endpointOpts turns a resolved endpoint into SDK options. As in the api
+// engine, its TLS settings apply to a tcp:// host and an https:// host always
+// uses TLS (with the system roots when there are none); an http:// host and a
+// socket ignore them.
 func endpointOpts(ep docker.Endpoint) ([]client.Opt, error) {
 	u, err := url.Parse(ep.Host)
 	if err != nil {
 		return nil, fmt.Errorf("docker endpoint %q: %w", ep.Host, err)
 	}
 	files := ep.TLS
-	if files == nil || u.Scheme != "tcp" {
+	if u.Scheme == "https" && files == nil {
+		files = &docker.TLSFiles{}
+	}
+	if files == nil || (u.Scheme != "tcp" && u.Scheme != "https") {
 		return []client.Opt{client.WithHost(ep.Host)}, nil
 	}
 	cfg, err := files.TLSConfig(u.Hostname())

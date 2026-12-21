@@ -116,6 +116,15 @@ var patternmatcherCases = []struct {
 	{"*\n./!a*", []string{"bcd", "!x", "]x", "-x", "foo", "barfoo", "x/foo", "x/barfoo", "main.go", "x/main.go", "x", "x/q/y", "x/q", "q/x", "q/x/r", "x/y/z", "x.y", "xzy", "x+y", "xxy", "dir", "dir/f", "d", "1", "spaced", "# not a comment", "\\x"}, false},
 	{"x\n./!x", nil, false},
 	{"*\n./!./abc", []string{"abc", "bcd", "!x", "]x", "-x", "axb", "ab", "a/b", "ax/b", "a/x/b", "a/x/b/c", "foo", "barfoo", "x/foo", "x/barfoo", "a", "a/x", "a/xy", "main.go", "x/main.go", "abc/main.go", "x", "x/q/y", "x/q", "q/x", "q/x/r", "x/y/z", "a*b", "aXb", "a.b", "x.y", "xzy", "x+y", "xxy", "a(b)", "a{b}", "a|b", "ab", "a$b", "a^b", "a^c", "dir", "dir/f", "abs", "abd", "acd", "aed", "d", "1", "an", "a\n", "spaced", "# not a comment", "a\\", "a-]x", "a]x", "\\x"}, false},
+	// patternmatcher.New trims and cleans once more what ReadAll cleaned.
+	{"dir /", []string{"dir", "dir/f"}, false},
+	{"/ abs", []string{"abs"}, false},
+	{"./\tmain.go", []string{"main.go"}, false},
+	{"dir\n!dir /", nil, false},
+	{"./ /", nil, false},
+	// "|", "{" and "}" are not escaped: beside a wildcard they are regexp.
+	{"q|*.go", []string{"main.go", "x/main.go", "abc/main.go", "q/x", "q/x/r"}, false},
+	{"x{2}?", []string{"xxy"}, false},
 }
 
 var dockerignorePaths = []string{"abc", "bcd", "!x", "]x", "-x", "axb", "ab", "a/b", "ax/b", "a/x/b", "a/x/b/c", "foo", "barfoo", "x/foo", "x/barfoo", "a", "a/x", "a/xy", "main.go", "x/main.go", "abc/main.go", "x", "x/q/y", "x/q", "q/x", "q/x/r", "x/y/z", "a*b", "aXb", "a.b", "x.y", "xzy", "x+y", "xxy", "a(b)", "a{b}", "a|b", "ab", "a$b", "a^b", "a^c", "dir", "dir/f", "abs", "abd", "acd", "aed", "d", "1", "an", "a\n", "spaced", "# not a comment", "a\\", "a-]x", "a]x", "\\x"}

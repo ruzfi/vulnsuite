@@ -45,15 +45,17 @@ func configDir() string {
 	return filepath.Join(home, ".docker")
 }
 
-// envTLS returns the TLS settings the environment asks for, like the docker
-// CLI: TLS is on when DOCKER_TLS_VERIFY or DOCKER_CERT_PATH is set, the
+// envTLS returns the TLS settings the environment asks for: TLS is on when
+// DOCKER_TLS, DOCKER_TLS_VERIFY or DOCKER_CERT_PATH is set (non-empty), the
 // certificates come from DOCKER_CERT_PATH (default the config directory), and
-// the server is verified only with DOCKER_TLS_VERIFY. (The official SDK's
-// FromEnv differs: it turns TLS on for DOCKER_CERT_PATH alone.)
+// the server is verified only with DOCKER_TLS_VERIFY. DOCKER_TLS and
+// DOCKER_TLS_VERIFY are the docker CLI's switches. DOCKER_CERT_PATH alone is
+// not one there (the CLI then speaks plain HTTP); it turns TLS on here as it
+// does for the official SDK's FromEnv.
 func envTLS() *TLSFiles {
 	verify := os.Getenv("DOCKER_TLS_VERIFY") != ""
 	dir := os.Getenv("DOCKER_CERT_PATH")
-	if !verify && dir == "" {
+	if !verify && dir == "" && os.Getenv("DOCKER_TLS") == "" {
 		return nil
 	}
 	if dir == "" {
@@ -68,8 +70,8 @@ func envTLS() *TLSFiles {
 }
 
 // HostEndpoint is the endpoint for an explicitly given host (-docker-host):
-// the host as written, with the TLS settings the DOCKER_TLS_VERIFY /
-// DOCKER_CERT_PATH environment asks for.
+// the host as written, with the TLS settings the DOCKER_TLS /
+// DOCKER_TLS_VERIFY / DOCKER_CERT_PATH environment asks for.
 func HostEndpoint(host string) Endpoint {
 	return Endpoint{Host: host, TLS: envTLS()}
 }

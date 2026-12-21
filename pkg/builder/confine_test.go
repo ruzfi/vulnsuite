@@ -306,3 +306,42 @@ func TestBakeEnvHonoursEscapeDirective(t *testing.T) {
 		t.Fatal("newline in a baked env value must be refused")
 	}
 }
+
+// ENV lines appended after a dangling line continuation become arguments of
+// the last instruction: Docker builds the file and bakes nothing. Such a
+// Dockerfile is refused when there is environment to bake, and only then.
+func TestBakeEnvRefusesTrailingContinuation(t *testing.T) {
+	env := map[string]string{"A": "b"}
+	for name, df := range map[string]string{
+		"backslash":       "FROM scratch\nRUN touch /a && \\\n    rm -f /a \\\n",
+		"no-newline":      "FROM scratch\nRUN true \\",
+		"trailing-space":  "FROM scratch\nRUN true \\ \t\n",
+		"crlf":            "FROM scratch\r\nRUN true \\\r\n",
+		"blank-and-notes": "FROM scratch\nRUN true \\\n\n  # a note\n\n",
+		"backtick":        "# escape=`\nFROM scratch\nRUN true `\n",
+	} {
+		mc := newBuildContext("")
+		mc.add("Dockerfile", []byte(df), 0o644)
+		err := bakeEnv(mc, "Dockerfile", env)
+		if err == nil || !strings.Contains(err.Error(), "Dockerfile ends in a line continuation") {
+			t.Errorf("%s: err = %v, want the line continuation refused", name, err)
+		}
+		if err := bakeEnv(mc, "Dockerfile", nil); err != nil {
+			t.Errorf("%s: nothing to bake, yet: %v", name, err)
+		}
+	}
+	for name, df := range map[string]string{
+		"plain":             "FROM scratch\nRUN true\n",
+		"continued-inside":  "FROM scratch\nRUN true && \\\n    true\n",
+		"doubled-escape":    "FROM scratch\nLABEL a=b\\\\\n",
+		"comment-backslash": "FROM scratch\nRUN true\n# a note \\\n",
+		"other-escape":      "# escape=`\nFROM scratch\nLABEL dir=C:\\\n",
+		"backtick-default":  "FROM scratch\nLABEL a=b`\n",
+	} {
+		mc := newBuildContext("")
+		mc.add("Dockerfile", []byte(df), 0o644)
+		if err := bakeEnv(mc, "Dockerfile", env); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

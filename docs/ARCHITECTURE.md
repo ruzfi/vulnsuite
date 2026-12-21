@@ -41,8 +41,8 @@ Moby SDK (`github.com/moby/moby/client`, the modern, modular successor of
 `github.com/docker/docker/client`): API-version negotiation, `DOCKER_HOST` /
 TLS handling and error typing come for free and track the daemon.
 `engine/docker` is a few hundred lines over the unix socket with `net/http`
-only (it resolves `DOCKER_HOST`, `DOCKER_TLS_VERIFY` / `DOCKER_CERT_PATH` and
-docker contexts itself, the way the docker CLI does), kept as a fallback (`-engine api`) and as proof that the interface is
+only (it resolves `DOCKER_HOST`, `DOCKER_TLS` / `DOCKER_TLS_VERIFY` / `DOCKER_CERT_PATH` and
+docker contexts itself, the way the docker CLI does, except that `DOCKER_CERT_PATH` alone also turns TLS on, as in the SDK), kept as a fallback (`-engine api`) and as proof that the interface is
 small: everything the builder and runner need is build, pull, push, tag,
 create/start/remove/inspect/exec/logs/wait and networks. Capabilities only
 some callers need are optional interfaces next to `Engine`, found by type
