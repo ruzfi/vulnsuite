@@ -3,8 +3,11 @@ package probes
 import (
 	"context"
 	"net"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/ruzfi/vulnsuite/pkg/contract"
 )
 
 // keepAliveServer answers every connection with resp and then holds it open
@@ -105,5 +108,92 @@ func TestLFHeadWithCRLFBody(t *testing.T) {
 	}
 	if want := "line1\r\n\r\nline2\r\n"; r.Body != want {
 		t.Errorf("body = %q, want %q", r.Body, want)
+	}
+}
+
+// closingServer answers every connection with resp and closes it.
+func closingServer(t *testing.T, resp string) (string, int) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				buf := make([]byte, 4096)
+				_, _ = c.Read(buf)
+				_, _ = c.Write([]byte(resp))
+			}(c)
+		}
+	}()
+	a := l.Addr().(*net.TCPAddr)
+	return a.IP.String(), a.Port
+}
+
+// A response that is known to be cut short cannot show that something is
+// absent: body_absent and header_absent fail on it instead of passing. A
+// response delimited by close, positive matches and the status are judged as
+// before.
+func TestAbsentAssertionsFailOnIncompleteResponse(t *testing.T) {
+	big := strings.Repeat("a", MaxBody+10) + "SECRET"
+	cases := []struct {
+		name, resp string
+		stall      bool // the server holds the connection: the probe timeout cuts the read
+		probe      contract.HTTPProbe
+		incomplete bool
+		ok         bool
+		detail     string
+	}{
+		{name: "short of content-length", resp: "HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n<html>pad", stall: true,
+			probe: contract.HTTPProbe{BodyAbsent: "root:"}, incomplete: true, detail: "response incomplete (9 body bytes read), so body_absent cannot be judged"},
+		{name: "closed short of content-length", resp: "HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n<html>pad",
+			probe: contract.HTTPProbe{BodyAbsent: "root:"}, incomplete: true, detail: "body_absent cannot be judged"},
+		{name: "chunked without its last chunk", resp: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nhead\r\n",
+			probe: contract.HTTPProbe{BodyAbsent: "secret"}, incomplete: true, detail: "response incomplete (4 body bytes read)"},
+		{name: "cut at MaxBody", resp: "HTTP/1.1 200 OK\r\n\r\n" + big,
+			probe: contract.HTTPProbe{BodyAbsent: "SECRET"}, incomplete: true, detail: "body_absent cannot be judged"},
+		{name: "head never completed", resp: "HTTP/1.1 200 OK\r\nServer: x\r\n",
+			probe: contract.HTTPProbe{HeaderAbsent: []string{"Set-Cookie"}}, incomplete: true, detail: "response head incomplete, so header_absent cannot be judged"},
+		{name: "a match in what did arrive still says so", resp: "HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\nroot:x",
+			probe: contract.HTTPProbe{BodyAbsent: "root:"}, incomplete: true, detail: "body unexpectedly ~ /root:/"},
+		{name: "headers of a short body are all there", resp: "HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\npad",
+			probe: contract.HTTPProbe{HeaderAbsent: []string{"Set-Cookie"}}, incomplete: true, ok: true},
+		{name: "positive match on a short body", resp: "HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\nroot:x:0:0:",
+			probe: contract.HTTPProbe{BodyMatches: "root:.*:0:0:"}, incomplete: true, ok: true},
+		{name: "delimited by close", resp: "HTTP/1.1 200 OK\r\n\r\nall there is",
+			probe: contract.HTTPProbe{BodyAbsent: "root:", HeaderAbsent: []string{"Set-Cookie"}}, ok: true},
+		{name: "complete", resp: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+			probe: contract.HTTPProbe{BodyAbsent: "root:", HeaderAbsent: []string{"Set-Cookie"}}, ok: true},
+		{name: "no body to wait for", resp: "HTTP/1.1 304 Not Modified\r\nContent-Length: 10\r\n\r\n",
+			probe: contract.HTTPProbe{BodyAbsent: "root:"}, ok: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			serve := closingServer
+			if tc.stall {
+				serve = keepAliveServer
+			}
+			host, port := serve(t, tc.resp)
+			resp, err := RawHTTP(context.Background(), host, port, "GET", "/", nil, "", 300*time.Millisecond, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.Incomplete != tc.incomplete {
+				t.Fatalf("Incomplete = %v, want %v", resp.Incomplete, tc.incomplete)
+			}
+			p := tc.probe
+			p.Timeout = 0.3
+			r := Run(context.Background(), contract.Probe{HTTP: &p}, Target{Host: host, Port: port, Scheme: "http"})
+			if r.OK != tc.ok || !strings.Contains(r.Detail, tc.detail) {
+				t.Fatalf("ok = %v, detail %q; want ok = %v, detail with %q", r.OK, r.Detail, tc.ok, tc.detail)
+			}
+		})
 	}
 }

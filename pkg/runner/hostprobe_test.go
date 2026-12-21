@@ -129,3 +129,19 @@ func TestWithCPUFlags(t *testing.T) {
 		t.Fatalf("failed read: %+v", h)
 	}
 }
+
+// A probe container the daemon created although its create request was
+// cancelled in flight is removed: it has no managed label, so nothing else
+// would ever remove it.
+func TestHostProbeCreateCancelledInFlightIsRemoved(t *testing.T) {
+	fe := enginetest.New()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	eng := &failingCreate{Fake: fe, match: "hostprobe", inFlight: true, cancel: cancel}
+	if _, err := ReadCPUFlags(ctx, eng, HostProbeOptions{}); err == nil || !strings.Contains(err.Error(), "create the probe container") {
+		t.Fatalf("want the create error, got %v", err)
+	}
+	if left := containerNames(fe); len(left) != 0 {
+		t.Fatalf("the cancelled probe left %v behind", left)
+	}
+}

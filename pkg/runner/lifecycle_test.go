@@ -342,3 +342,64 @@ func TestStaleSidecarNetworkRemovalErrorIsReported(t *testing.T) {
 		t.Fatal("removed a container vulnsuite does not manage")
 	}
 }
+
+// failingCreate fails the create of every container whose name contains
+// match. With inFlight the container is created all the same and the caller's
+// context is cancelled: a daemon that finishes a create whose request was
+// cancelled while it was being served.
+type failingCreate struct {
+	*enginetest.Fake
+	match    string
+	inFlight bool
+	cancel   context.CancelFunc
+}
+
+func (e *failingCreate) ContainerCreate(ctx context.Context, spec engine.ContainerSpec) (string, error) {
+	if !strings.Contains(spec.Name, e.match) {
+		return e.Fake.ContainerCreate(ctx, spec)
+	}
+	if !e.inFlight {
+		return "", errors.New("create refused")
+	}
+	if _, err := e.Fake.ContainerCreate(ctx, spec); err != nil {
+		return "", err
+	}
+	e.cancel()
+	return "", ctx.Err()
+}
+
+// A sidecar the daemon created although its create request was cancelled in
+// flight is removed with the rest of the run, and so is the sidecar network.
+func TestSidecarCreateCancelledInFlightIsRemoved(t *testing.T) {
+	fe := enginetest.New()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := New(&failingCreate{Fake: fe, match: "-db", inFlight: true, cancel: cancel})
+	_, err := r.Run(ctx, sidecarContract("sc-demo", "cache", "db"), "vulnerable", DefaultExposure(), pullOpts)
+	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "cleanup") {
+		t.Fatalf("want the cancellation and a clean teardown, got %v", err)
+	}
+	if left := containerNames(fe); len(left) != 0 {
+		t.Fatalf("the cancelled run left %v behind", left)
+	}
+	if _, ok := fe.Networks[SidecarNetworkName("sc-demo", "vulnerable")]; ok {
+		t.Fatal("the cancelled run left the sidecar network behind")
+	}
+}
+
+// A sidecar whose create failed outright was never created: removing it by
+// name is not a cleanup error.
+func TestSidecarCreateFailureCleansUpQuietly(t *testing.T) {
+	fe := enginetest.New()
+	r := New(&failingCreate{Fake: fe, match: "-db"})
+	_, err := r.Run(context.Background(), sidecarContract("sc-demo", "cache", "db"), "vulnerable", DefaultExposure(), pullOpts)
+	if err == nil || !strings.Contains(err.Error(), "sidecar db: create refused") || strings.Contains(err.Error(), "cleanup") {
+		t.Fatalf("want the create error alone, got %v", err)
+	}
+	if left := containerNames(fe); len(left) != 0 {
+		t.Fatalf("the failed run left %v behind", left)
+	}
+	if _, ok := fe.Networks[SidecarNetworkName("sc-demo", "vulnerable")]; ok {
+		t.Fatal("the failed run left the sidecar network behind")
+	}
+}

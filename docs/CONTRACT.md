@@ -386,6 +386,17 @@ scheme). `https` ports skip certificate verification. A `status`-only
 assertion on the vulnerable state is a `weak-verify` warning: assert the body
 or a header.
 
+At most the first 256 KiB of a response body are read. `body_absent` cannot
+show that something is missing from a response that was not read whole, so it
+fails (`response incomplete (N body bytes read), so body_absent cannot be
+judged`) when the body is shorter than its `Content-Length`, a chunked body
+ends before its last chunk (the probe `timeout` or a closed connection cut it
+short), or the body was cut at 256 KiB; `header_absent` fails the same way
+when the response head never completed. A response without `Content-Length`
+or chunked framing ends when the server closes and counts as whole.
+`status`, `body_matches` and `header_matches` are judged on what arrived, as
+is a `healthcheck`.
+
 ### `sequence`
 
 A `sequence` verifies a race-condition target: an ordered list of steps run as
