@@ -353,6 +353,23 @@ func escapeToken(dockerfile []byte) rune {
 	return '\\'
 }
 
+// endsInContinuation reports whether the last line of a Dockerfile that is
+// neither blank nor a comment (the parser skips both inside a continued
+// instruction) ends with a single escape character esc, so the instruction
+// continues past the end of the file. A doubled escape is a literal one.
+func endsInContinuation(dockerfile []byte, esc rune) bool {
+	lines := strings.Split(string(dockerfile), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		e := string(esc)
+		return strings.HasSuffix(line, e) && !strings.HasSuffix(line, e+e)
+	}
+	return false
+}
+
 // contextPerm is the permission a build-context entry carries. Windows has
 // no exec bit (Go reports 0666 for a file, 0777 for a directory), so, as the
 // Docker CLI does (chmodTarEntry in its archive package), every

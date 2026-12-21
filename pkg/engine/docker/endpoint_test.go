@@ -26,7 +26,7 @@ import (
 func clearDockerEnv(t *testing.T) string {
 	t.Helper()
 	cfg := t.TempDir()
-	for _, k := range []string{"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_API_VERSION"} {
+	for _, k := range []string{"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_API_VERSION"} {
 		t.Setenv(k, "")
 	}
 	t.Setenv("DOCKER_CONFIG", cfg)
@@ -124,6 +124,48 @@ func TestTCPHostWithTLSVerify(t *testing.T) {
 	}
 	if _, err := bad.Ping(context.Background()); err == nil {
 		t.Fatal("an untrusted server certificate must fail with DOCKER_TLS_VERIFY")
+	}
+}
+
+// DOCKER_TLS on its own turns TLS on without verifying the server, as for the
+// docker CLI (its --tls); DOCKER_TLS_VERIFY beside it verifies.
+func TestDockerTLSAloneIsUnverifiedTLS(t *testing.T) {
+	clearDockerEnv(t)
+	if envTLS() != nil {
+		t.Fatal("TLS without any of the DOCKER_TLS variables")
+	}
+	t.Setenv("DOCKER_TLS", "1")
+	if f := envTLS(); f == nil || !f.SkipVerify {
+		t.Fatalf("DOCKER_TLS alone: %+v, want TLS without verification", f)
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("API-Version", "1.47")
+		if r.URL.Path == "/_ping" {
+			fmt.Fprint(w, "OK")
+			return
+		}
+		fmt.Fprint(w, `{"Version":"29.0.0","ApiVersion":"1.47","Os":"linux","Arch":"amd64"}`)
+	}))
+	defer srv.Close()
+	host := "tcp://" + strings.TrimPrefix(srv.URL, "https://")
+	c, err := New(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Ping(context.Background()); err != nil {
+		t.Fatalf("ping with DOCKER_TLS: %v", err)
+	}
+
+	t.Setenv("DOCKER_TLS_VERIFY", "1")
+	if f := envTLS(); f == nil || f.SkipVerify {
+		t.Fatalf("DOCKER_TLS with DOCKER_TLS_VERIFY: %+v, want verification", f)
+	}
+	c, err = New(host)
+	if err == nil {
+		_, err = c.Ping(context.Background())
+	}
+	if err == nil {
+		t.Fatal("DOCKER_TLS_VERIFY accepted a server no CA vouches for")
 	}
 }
 
