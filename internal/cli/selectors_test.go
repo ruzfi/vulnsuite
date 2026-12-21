@@ -210,3 +210,20 @@ func TestResolveNothing(t *testing.T) {
 		t.Fatal("no selectors/filters/all should be a usage error")
 	}
 }
+
+// One contract reached under two spellings (an id, and a path through a
+// symlink to the templates directory) is selected once.
+func TestResolveTargetsSameFileOnce(t *testing.T) {
+	s := selectorStore(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(s.Root, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	paths, err := resolveTargets(context.Background(), s, []string{"misconf-a", filepath.Join(link, "misc", "misconf-a")}, nil, false, false, filters{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 1 || paths[0] != filepath.Join(s.Root, "misc", "misconf-a", "contract.yaml") {
+		t.Fatalf("paths = %v, want the first spelling once", paths)
+	}
+}

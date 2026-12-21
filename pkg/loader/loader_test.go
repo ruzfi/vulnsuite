@@ -530,3 +530,33 @@ func TestShadowedSameFileOtherCase(t *testing.T) {
 		t.Fatalf("Shadowed = %v, want none", got)
 	}
 }
+
+// FindMany returns a contract once when two selectors reach it under
+// different spellings: through a symlink, or in another case on a
+// case-insensitive file system.
+func TestFindManySameFileOnce(t *testing.T) {
+	root := t.TempDir()
+	want := filepath.Join(root, "web-apps", "demo-target", "contract.yaml")
+	writeContract(t, want, "demo-target")
+	s := New(root)
+
+	t.Run("symlink", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "link")
+		if err := os.Symlink(filepath.Join(root, "web-apps"), link); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		got, err := s.FindMany([]string{"demo-target", link}, false, false)
+		if err != nil || len(got) != 1 || got[0] != want {
+			t.Fatalf("FindMany = %v, %v; want %s once", got, err, want)
+		}
+	})
+	t.Run("case", func(t *testing.T) {
+		if _, err := os.Stat(filepath.Join(root, "Web-Apps")); err != nil {
+			t.Skip("case-sensitive file system")
+		}
+		got, err := s.FindMany([]string{"demo-target", "Web-Apps"}, false, false)
+		if err != nil || len(got) != 1 || got[0] != want {
+			t.Fatalf("FindMany = %v, %v; want %s once", got, err, want)
+		}
+	})
+}

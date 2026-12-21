@@ -72,6 +72,9 @@ func fingerprint(root string) (string, error) {
 			return nil
 		}
 		info, err := d.Info()
+		if d.Type()&fs.ModeSymlink != 0 {
+			info, err = os.Stat(p) // Load reads the file the link points to
+		}
 		if err != nil {
 			return nil
 		}

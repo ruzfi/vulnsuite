@@ -212,7 +212,9 @@ func expandHome(p string) string {
 	return p
 }
 
-// FindMany resolves several selectors, de-duplicated, preserving order.
+// FindMany resolves several selectors, de-duplicated, preserving order. Two
+// spellings of one file (through a symlink, or in another case on a
+// case-insensitive volume) are the same contract: the first is kept.
 //
 // With all set, every template is returned when variants is set; otherwise each
 // group is collapsed to its primary (one target per family) while ungrouped
@@ -259,12 +261,23 @@ func (s *Store) FindMany(selectors []string, all, variants bool) ([]string, erro
 		}
 	}
 	seen := map[string]bool{}
+	var infos []os.FileInfo
 	var out []string
+next:
 	for _, p := range paths {
-		if !seen[p] {
-			seen[p] = true
-			out = append(out, p)
+		if seen[p] {
+			continue
 		}
+		seen[p] = true
+		if fi, err := os.Stat(p); err == nil {
+			for _, have := range infos {
+				if os.SameFile(have, fi) {
+					continue next
+				}
+			}
+			infos = append(infos, fi)
+		}
+		out = append(out, p)
 	}
 	return out, nil
 }
