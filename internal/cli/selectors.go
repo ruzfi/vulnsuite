@@ -197,7 +197,8 @@ func parseFilterLine(tokens []string) (filters, error) {
 }
 
 // resolveTargets turns -t selectors, -f files, suite handles, -all and filter
-// predicates into one de-duplicated, order-stable set of contract paths. Every
+// predicates into one de-duplicated (by file, not by spelling), order-stable
+// set of contract paths. Every
 // selector, every filter set (the command's own filter flags and each filter
 // line in a file) selects targets; the result is their union. Filters look at
 // every template, variant members included, regardless of group collapse
@@ -240,12 +241,25 @@ func resolveTargetsWith(ctx context.Context, store *loader.Store, sel, files []s
 
 	var out []string
 	seen := map[string]bool{}
+	// Two spellings of one file (through a symlink, or in another case on a
+	// case-insensitive volume) are one target: the first spelling is kept.
+	var infos []os.FileInfo
 	add := func(ps []string) {
+	next:
 		for _, p := range ps {
-			if !seen[p] {
-				seen[p] = true
-				out = append(out, p)
+			if seen[p] {
+				continue
 			}
+			seen[p] = true
+			if fi, err := os.Stat(p); err == nil {
+				for _, have := range infos {
+					if os.SameFile(have, fi) {
+						continue next
+					}
+				}
+				infos = append(infos, fi)
+			}
+			out = append(out, p)
 		}
 	}
 

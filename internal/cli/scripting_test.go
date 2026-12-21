@@ -198,6 +198,12 @@ func TestRunFlagValidation(t *testing.T) {
 		{"-max-concurrent", "-3"},
 		{"-host-port", "3000"}, // internal mode publishes nothing
 		{"-expose", "host", "-host-port", "70000"},
+		{"-expose", "macvlan"}, // no -parent
+		{"-expose", "host", "-bind", "not-an-ip"},
+		{"-expose", "macvlan", "-parent", "eth0", "-ip", "nonsense"},
+		{"-expose", "macvlan", "-parent", "eth0", "-subnet", "192.168.1.0"},
+		{"-targets-file", filepath.Join(t.TempDir(), "nodir", "targets.txt")},
+		{"-targets-file", t.TempDir()},
 	} {
 		fe := enginetest.New()
 		code, out, errOut := run(t, fe, append([]string{"-T", root, "run", "-t", "grafana", "-detach", "-no-verify"}, args...)...)
@@ -379,5 +385,26 @@ func TestTargetsJSONWithNothingRunning(t *testing.T) {
 	code, out, _ = run(t, enginetest.New(), "-json", "-T", fixtures(t), "targets", "-by", "bogus")
 	if code != ExitUsage || out != "" {
 		t.Fatalf("targets -json -by bogus: %d %q", code, out)
+	}
+}
+
+// A running target that has no address for the chosen -by is named on stderr
+// instead of vanishing from the list; the exit code is unchanged.
+func TestTargetsNamesTargetsWithoutAddress(t *testing.T) {
+	root := fixtures(t)
+	fe := enginetest.New()
+	seedHostTarget(fe, "127.0.0.1", 49154)
+	name := contract.ContainerNamePrefix + "redis-unauthenticated-access-vulnerable"
+	fe.Containers[name] = &enginetest.Container{
+		ID: "c2", Running: true,
+		Spec: engine.ContainerSpec{Name: name, Labels: map[string]string{"dev.vulnsuite.managed": "true"}},
+	}
+	code, out, errOut := run(t, fe, "-T", root, "targets", "-by", "host")
+	if code != ExitOK || !strings.Contains(out, "http://127.0.0.1:49154") || strings.Contains(out, "redis") {
+		t.Fatalf("targets -by host: %d\n%s\n%s", code, out, errOut)
+	}
+	if !strings.Contains(errOut, "skip redis-unauthenticated-access [vulnerable]: no address -by host") ||
+		strings.Contains(errOut, "grafana") {
+		t.Fatalf("the target without an address is not named:\n%s", errOut)
 	}
 }

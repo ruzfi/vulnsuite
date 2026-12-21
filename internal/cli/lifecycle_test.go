@@ -228,12 +228,83 @@ func TestHoldTeardownReportsErrors(t *testing.T) {
 // down instead of exiting with the containers left up.
 func TestRunTargetsFileWriteFailureTearsDown(t *testing.T) {
 	root := lifecycleTemplates(t, nil, "aaa", "bbb")
-	fe := lifecycleFake(t)
-	bad := filepath.Join(t.TempDir(), "nodir", "targets.txt")
+	fe, bad := targetsFileVanishes(t)
 	code, out, errOut := run(t, fe, "-T", root, "run", "-t", "aaa", "-t", "bbb", "-expose", "host",
 		"-no-verify", "-ready-timeout", "1s", "-targets-file", bad)
 	if code == ExitOK || !strings.Contains(errOut, "targets.txt") {
 		t.Fatalf("run: %d\n%s\n%s", code, out, errOut)
+	}
+	if len(fe.Containers) != 0 {
+		t.Fatalf("failed run left %v", fe.Containers)
+	}
+}
+
+// targetsFileVanishes returns a lifecycle fake and a -targets-file path whose
+// directory exists when the flags are checked and is gone once a target
+// starts, so the write fails after the batch is up.
+func targetsFileVanishes(t *testing.T) (*enginetest.Fake, string) {
+	t.Helper()
+	fe := lifecycleFake(t)
+	dir := filepath.Join(t.TempDir(), "out")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	serve := fe.StartFn
+	fe.StartFn = func(spec engine.ContainerSpec) error {
+		os.RemoveAll(dir)
+		return serve(spec)
+	}
+	return fe, filepath.Join(dir, "targets.txt")
+}
+
+// The summary of such a run does not claim the torn-down targets are up:
+// they are skipped as cancelled, as after an interrupt. With -detach they
+// stay up and stay in targets.
+func TestRunTargetsFileWriteFailureSummary(t *testing.T) {
+	isolateHome(t)
+	root := lifecycleTemplates(t, nil, "aaa", "bbb")
+	var sum struct {
+		Targets []struct{ ID string }
+		Skipped []outcomeEntry
+	}
+	fe, bad := targetsFileVanishes(t)
+	code, out, errOut := run(t, fe, "-json", "-T", root, "run", "-t", "aaa", "-t", "bbb", "-expose", "host", "-summary",
+		"-no-verify", "-ready-timeout", "1s", "-targets-file", bad)
+	if err := json.Unmarshal([]byte(out), &sum); code == ExitOK || err != nil {
+		t.Fatalf("run: %d %v\n%s\n%s", code, err, out, errOut)
+	}
+	if len(sum.Targets) != 0 || len(sum.Skipped) != 2 || sum.Skipped[0].Reason != reasonCancelled || len(fe.Containers) != 0 {
+		t.Fatalf("summary after the teardown: %s (left %v)", out, fe.Containers)
+	}
+
+	fe, bad = targetsFileVanishes(t)
+	code, out, errOut = run(t, fe, "-json", "-T", root, "run", "-t", "aaa", "-t", "bbb", "-expose", "host", "-summary",
+		"-no-verify", "-ready-timeout", "1s", "-targets-file", bad, "-detach")
+	sum.Targets, sum.Skipped = nil, nil
+	if err := json.Unmarshal([]byte(out), &sum); code == ExitOK || err != nil {
+		t.Fatalf("run -detach: %d %v\n%s\n%s", code, err, out, errOut)
+	}
+	if len(sum.Targets) != 2 || len(sum.Skipped) != 0 || len(fe.Containers) != 2 {
+		t.Fatalf("summary of the detached run: %s (left %v)", out, fe.Containers)
+	}
+}
+
+// failingWriter is a stdout that cannot be written (a full disk, say).
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
+
+// A foreground run whose -json output cannot be written tears its batch down
+// too: nobody was told what is up.
+func TestRunJSONWriteFailureTearsDown(t *testing.T) {
+	isolateHome(t)
+	root := lifecycleTemplates(t, nil, "aaa")
+	fe := lifecycleFake(t)
+	var errOut bytes.Buffer
+	code := mainWithEngine(context.Background(), fe, []string{"-json", "-T", root, "run", "-t", "aaa", "-expose", "host",
+		"-no-verify", "-ready-timeout", "1s"}, failingWriter{}, &errOut)
+	if code == ExitOK || !strings.Contains(errOut.String(), "no space left on device") {
+		t.Fatalf("run: %d\n%s", code, errOut.String())
 	}
 	if len(fe.Containers) != 0 {
 		t.Fatalf("failed run left %v", fe.Containers)

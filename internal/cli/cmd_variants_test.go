@@ -124,3 +124,31 @@ func TestInfoFamily(t *testing.T) {
 		t.Fatalf("info exact id should be single-target:\n%s", out)
 	}
 }
+
+// validate sees a family whole however its members were selected: a member
+// named by id brings its siblings into the group checks.
+func TestValidateSeesWholeGroup(t *testing.T) {
+	isolateHome(t)
+	t.Setenv("NMAPDIR", t.TempDir())
+	root := groupFixtures(t)
+
+	// Two variants without the primary: the primary is still in view.
+	code, out, errOut := run(t, nil, "-T", root, "validate", "-allow-unpinned", "-t", "php2shell-waf", "-t", "php2shell-chunked")
+	if code != ExitOK || strings.Contains(out, "group-no-primary") || !strings.Contains(out, "3 templates") {
+		t.Fatalf("validate two variants: %d\n%s\n%s", code, out, errOut)
+	}
+
+	// A second primary is found when only the new member is validated.
+	p := filepath.Join(root, "web-apps", "php2shell-chunked", "contract.yaml")
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(strings.Replace(string(data), "variant: chunked", "primary: true", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut = run(t, nil, "-T", root, "validate", "-allow-unpinned", "-t", "php2shell-chunked")
+	if code != ExitFail || !strings.Contains(out, "group-multiple-primaries") {
+		t.Fatalf("validate one member of a two-primary group: %d\n%s\n%s", code, out, errOut)
+	}
+}

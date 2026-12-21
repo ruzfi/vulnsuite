@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -528,6 +529,29 @@ func cmdValidate() *Command {
 				// As build and stamp: a selection that matches nothing is a
 				// failure, not a pass that validated nothing.
 				return fmt.Errorf("nothing to validate")
+			}
+			// A member selected by id, file or folder brings its group's
+			// other members along, so the family is seen whole.
+			grps, err := store.Groups()
+			if err != nil {
+				return err
+			}
+			selected := map[string]bool{}
+			for _, p := range paths {
+				selected[p] = true
+			}
+			for _, p := range paths {
+				for _, members := range grps {
+					if !slices.ContainsFunc(members, func(m loader.GroupMember) bool { return m.Path == p }) {
+						continue
+					}
+					for _, m := range members {
+						if !selected[m.Path] {
+							selected[m.Path] = true
+							paths = append(paths, m.Path)
+						}
+					}
+				}
 			}
 			cs, loadErrs := store.LoadMany(paths)
 			v := &validator.Validator{
