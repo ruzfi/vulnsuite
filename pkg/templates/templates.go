@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -531,8 +532,10 @@ func updateArchive(ctx context.Context, o UpdateOptions) (string, string, error)
 		base = DefaultArchiveBaseURL
 	}
 	// zip/<ref> resolves branches, tags and commits alike, so a branch that
-	// looks like a version (v2-dev) is not mistaken for a tag.
-	url := fmt.Sprintf("%s/%s/zip/%s", base, o.Repo, o.Ref)
+	// looks like a version (v2-dev) is not mistaken for a tag. Each path
+	// segment is escaped: a ref may hold '#' or '%', which would otherwise
+	// cut the URL short at a fragment or fail to parse.
+	url := fmt.Sprintf("%s/%s/zip/%s", base, escapeSegments(o.Repo), escapeSegments(o.Ref))
 	fmt.Fprintf(o.Output, "downloading %s\n", url)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -596,6 +599,16 @@ func updateArchive(ctx context.Context, o UpdateOptions) (string, string, error)
 		return o.Dir, "", err
 	}
 	return o.Dir, version, nil
+}
+
+// escapeSegments escapes each segment of the slash-separated path p for use
+// in a URL path, keeping the slashes.
+func escapeSegments(p string) string {
+	segs := strings.Split(p, "/")
+	for i, s := range segs {
+		segs[i] = url.PathEscape(s)
+	}
+	return strings.Join(segs, "/")
 }
 
 // download copies the response body to f, failing once it exceeds limit

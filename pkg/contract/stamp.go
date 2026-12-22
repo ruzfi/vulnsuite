@@ -43,21 +43,23 @@ func Stamp(data []byte, vo VerifiedOn) ([]byte, error) {
 			want[i].CPUFlags = nil
 		}
 	}
-	nl := "\n"
-	if strings.Contains(string(data), "\r\n") {
-		nl = "\r\n"
-	}
-	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+	// Every line keeps its own ending (a file may mix LF and CRLF); the
+	// lines written here take the ending of the metadata: line.
+	lines := strings.SplitAfter(string(data), "\n")
 
 	start := -1
 	for i, l := range lines {
-		if metadataKeyRe.MatchString(l) {
+		if metadataKeyRe.MatchString(strings.TrimRight(l, "\r\n")) {
 			start = i
 			break
 		}
 	}
 	if start < 0 {
 		return nil, errors.New("metadata is not a block mapping (metadata: on a line of its own); add verified_on by hand")
+	}
+	nl := lineEnding(lines[start])
+	if nl == "" {
+		nl = "\n"
 	}
 	// The block runs until the next line that is content at column 0.
 	end := len(lines)
@@ -95,10 +97,13 @@ func Stamp(data []byte, vo VerifiedOn) ([]byte, error) {
 	// was unverified, which the stamp makes stale.
 	for i := start + 1; i < end; i++ {
 		if keyAt(i) == "verification" {
-			lines[i] = pad + "verification: " + VerificationVerified
+			lines[i] = pad + "verification: " + VerificationVerified + lineEnding(lines[i])
 		}
 	}
 	block := renderVerifiedRuns(want, pad, strings.Repeat(" ", child))
+	for i := range block {
+		block[i] += nl
+	}
 	var out []string
 	replaced := false
 	for i := start + 1; i < end; i++ {
@@ -131,9 +136,18 @@ func Stamp(data []byte, vo VerifiedOn) ([]byte, error) {
 				last = i
 			}
 		}
+		if lineEnding(lines[last]) == "" {
+			lines[last] += nl // the file's last line, with no line break
+		}
 		out = append(append(append(out, lines[:last+1]...), block...), lines[last+1:]...)
 	}
-	result := []byte(strings.Join(out, nl))
+	text := strings.Join(out, "")
+	if !strings.HasSuffix(string(data), "\n") {
+		// The block was written at the end of a file with no final line
+		// break: leave it without one.
+		text = strings.TrimSuffix(text, nl)
+	}
+	result := []byte(text)
 
 	// Prove the edit: it parses, carries exactly vo and verified, and every
 	// other field is unchanged.
@@ -323,6 +337,9 @@ func flowList(items []string) string {
 }
 
 func indentOf(l string) int { return len(l) - len(strings.TrimLeft(l, " ")) }
+
+// lineEnding returns the line break l ends in ("\n", "\r\n" or "").
+func lineEnding(l string) string { return l[len(strings.TrimRight(l, "\r\n")):] }
 
 // isContent reports whether a line holds YAML content (not blank, not only a
 // comment).

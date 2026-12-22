@@ -50,8 +50,13 @@ to stderr.
 `-engine sdk|api` (or `$VULNSUITE_ENGINE`) picks the daemon client: the Moby
 SDK by default, or the built-in API client. Both follow the docker CLI's
 context (`DOCKER_CONTEXT`, else `currentContext` in `~/.docker/config.json`)
-when `DOCKER_HOST` is unset, and speak TLS to a `tcp://` daemon with
-`DOCKER_TLS_VERIFY` / `DOCKER_CERT_PATH` (`ca.pem`, `cert.pem`, `key.pem`).
+when `DOCKER_HOST` is unset, and speak TLS to a `tcp://` daemon when
+`DOCKER_TLS`, `DOCKER_TLS_VERIFY` or `DOCKER_CERT_PATH` is set (non-empty). The
+server certificate is verified only with `DOCKER_TLS_VERIFY`; `ca.pem`,
+`cert.pem` and `key.pem` are read from `DOCKER_CERT_PATH`, else from the docker
+config directory. (The docker CLI does not turn TLS on for `DOCKER_CERT_PATH`
+alone; vulnsuite does, like the Moby SDK.) An `https://` daemon address always
+uses TLS.
 Any other `-engine` value is a usage error (exit 2) for every command, `version`
 and `list` included. A bad `$VULNSUITE_ENGINE` is the same usage error, but only
 for a command that talks to the daemon: `-version`, `help`, `list`, `info`,
@@ -201,7 +206,8 @@ the target.
 primary) plus every ungrouped target; `-all -variants` is the full matrix. This
 keeps `build -all` / `run -all` lean while `-all -variants` gives you everything.
 `validate` always checks every member, with or without `-variants`, so a family's
-rules (exactly one primary, unique variants) are enforced whole.
+rules (exactly one primary, unique variants) are enforced whole: selecting one
+member (by id, file or folder) validates the rest of its group with it.
 `run` and `build` apply the same per-template error checks (a probe regex that
 does not compile, a missing referenced file, no ports...) before touching the
 engine, and treat a template that fails them like one that fails to load; an
@@ -258,7 +264,9 @@ or shows the one target a single-target suite selects).
 A mistake in a `-f` or suite file — a selector that matches nothing, a bad
 filter line — is reported as `file:line: ...`.
 A group handle inside a suite resolves to its primary, or to all members when you
-pass `-variants`. Overlapping selectors never start the same target twice.
+pass `-variants`. Overlapping selectors never start the same target twice,
+also when they spell one contract's path differently (through a symlink, or
+in another case on a case-insensitive file system).
 
 ## Building images
 
@@ -467,13 +475,21 @@ also records a target's published ports and their schemes on the container
 template is outside the templates directory, was removed or changed by
 `update-templates`, or now declares a different port. Containers started by an
 older vulnsuite fall back to the template; if that is gone too, `targets` says
-so and asks you to restart the target.
+so and asks you to restart the target. A running target with no address for
+the chosen `-by` (an unpublished one under `-by host`, say) is left out of the
+list and named on stderr (`skip <id> [<state>]: no address -by host`).
 
 **Ctrl-C.** Interrupting `run` while targets are starting stops the batch,
 removes what it had started and exits non-zero (`interrupted`). Interrupting a
 held batch tears it down; a removal that fails is reported and fails the
 command. A second Ctrl-C during teardown exits at once (finish with
 `vulnsuite stop`).
+
+`-targets-file` must name a file in an existing directory (anything else is a
+usage error, before anything starts). If the file, or the `-json` output,
+still cannot be written once the batch is up, a run without `-detach` tears
+the batch down and fails; `-summary` then lists those targets under `skipped`
+as `cancelled`.
 
 In `host` mode, `-bind <address>` chooses the address the port is published on
 (default `127.0.0.1`). Pass the Docker daemon host's reachable address when the
@@ -485,7 +501,9 @@ interfaces (`-bind 0.0.0.0`) is reported as `127.0.0.1`.
 Flags that belong to another exposure mode are usage errors (exit 2) rather
 than being ignored: `-bind` outside `host` mode, `-network` and `-no-egress`
 outside `internal` mode, and `-parent`, `-ip`, `-subnet` or `-gateway`
-outside `macvlan` mode.
+outside `macvlan` mode. So are `-expose macvlan` without `-parent`, a `-bind`
+or `-ip` that is not an IP address, and a `-subnet` that is not in CIDR form:
+they are refused before any image is built or pulled.
 
 A template may publish more than one port: the primary is always published, and
 any port marked `publish: true` in the contract is published alongside it and

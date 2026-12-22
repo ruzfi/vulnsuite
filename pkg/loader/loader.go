@@ -74,25 +74,34 @@ func (s *Store) Find(selector string) ([]string, error) {
 	if !filepath.IsAbs(selector) {
 		candidates = append(candidates, filepath.Join(s.Root, selector), filepath.Join(s.Root, "templates", selector))
 	}
-	for _, c := range candidates {
-		info, err := os.Stat(c)
-		if err != nil {
-			continue
+	inFolder := func() ([]string, error) {
+		for _, c := range candidates {
+			info, err := os.Stat(c)
+			if err != nil {
+				continue
+			}
+			if !info.IsDir() {
+				abs, _ := filepath.Abs(c)
+				return []string{abs}, nil
+			}
+			found, err := contractsIn(c)
+			if err != nil {
+				return nil, err
+			}
+			if len(found) > 0 {
+				return found, nil
+			}
 		}
-		if !info.IsDir() {
-			abs, _ := filepath.Abs(c)
-			return []string{abs}, nil
-		}
-		found, err := contractsIn(c)
-		if err != nil {
-			return nil, err
-		}
-		if len(found) > 0 {
-			return found, nil
+		return nil, nil
+	}
+	if IsPathSelector(selector) {
+		if found, err := inFolder(); err != nil || len(found) > 0 {
+			return found, err
 		}
 	}
 	// Resolution precedence for a non-path selector: exact id -> exact group
-	// (yields the primary) -> matching vuln_ref -> unique id substring.
+	// (yields the primary) -> folder under the root -> matching vuln_ref ->
+	// unique id substring.
 	all, err := s.All()
 	if err != nil {
 		return nil, err
@@ -141,6 +150,11 @@ func (s *Store) Find(selector string) ([]string, error) {
 			return nil, &Error{Path: selector, Message: fmt.Sprintf("group %q has no primary; mark exactly one member primary: true (members: %s)", selector, strings.Join(ids, ", "))}
 		}
 		return []string{primary}, nil
+	}
+	if !IsPathSelector(selector) {
+		if found, err := inFolder(); err != nil || len(found) > 0 {
+			return found, err
+		}
 	}
 	// A ref-shaped selector that matches vuln_refs resolves to those templates,
 	// even when several match (a clean multi-row list, not an ambiguity error).
@@ -198,7 +212,9 @@ func expandHome(p string) string {
 	return p
 }
 
-// FindMany resolves several selectors, de-duplicated, preserving order.
+// FindMany resolves several selectors, de-duplicated, preserving order. Two
+// spellings of one file (through a symlink, or in another case on a
+// case-insensitive volume) are the same contract: the first is kept.
 //
 // With all set, every template is returned when variants is set; otherwise each
 // group is collapsed to its primary (one target per family) while ungrouped
@@ -245,12 +261,23 @@ func (s *Store) FindMany(selectors []string, all, variants bool) ([]string, erro
 		}
 	}
 	seen := map[string]bool{}
+	var infos []os.FileInfo
 	var out []string
+next:
 	for _, p := range paths {
-		if !seen[p] {
-			seen[p] = true
-			out = append(out, p)
+		if seen[p] {
+			continue
 		}
+		seen[p] = true
+		if fi, err := os.Stat(p); err == nil {
+			for _, have := range infos {
+				if os.SameFile(have, fi) {
+					continue next
+				}
+			}
+			infos = append(infos, fi)
+		}
+		out = append(out, p)
 	}
 	return out, nil
 }
@@ -568,12 +595,15 @@ func primaryOf(members []GroupMember) (path string, ok bool) {
 // any other one is silently ignored. Callers (validate) report them.
 func Shadowed(path string) []string {
 	dir, self := filepath.Dir(path), filepath.Base(path)
+	// On a case-insensitive file system path may name one of ContractNames
+	// in another case: the same file is not its own shadow.
+	selfInfo, selfErr := os.Stat(path)
 	var out []string
 	for _, n := range ContractNames {
 		if n == self {
 			continue
 		}
-		if info, err := os.Stat(filepath.Join(dir, n)); err == nil && info.Mode().IsRegular() {
+		if info, err := os.Stat(filepath.Join(dir, n)); err == nil && info.Mode().IsRegular() && !(selfErr == nil && os.SameFile(selfInfo, info)) {
 			out = append(out, filepath.Join(dir, n))
 		}
 	}

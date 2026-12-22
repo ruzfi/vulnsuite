@@ -852,8 +852,8 @@ const noNewPrivileges = "no-new-privileges:true"
 // startSidecars starts the state's sidecars on the private network scNet,
 // each resolvable there under its template name. They run on the target's
 // platform: a stack that needs emulation is emulated as a whole. It returns
-// the name of every container it created, including one whose start then
-// failed, so the caller can remove them all.
+// the name of every container it created or tried to create, including one
+// whose start then failed, so the caller can remove them all.
 func (r *Runner) startSidecars(ctx context.Context, c *contract.Contract, st *contract.State, state, scNet, platform string) ([]string, error) {
 	var names []string
 	for _, sc := range c.Service.Sidecars {
@@ -882,11 +882,14 @@ func (r *Runner) startSidecars(ctx context.Context, c *contract.Contract, st *co
 			// from the template's own context, so it is no more trusted.
 			SecurityOpt: []string{noNewPrivileges},
 		}
+		// Named before the create: the daemon may finish a create whose
+		// request failed here (cancelled in flight), and removing a container
+		// that was never created is not an error.
+		names = append(names, name)
 		id, err := r.Engine.ContainerCreate(ctx, spec)
 		if err != nil {
 			return names, fmt.Errorf("sidecar %s: %w", sc.Name, err)
 		}
-		names = append(names, name)
 		if err := r.Engine.ContainerStart(ctx, id); err != nil {
 			return names, fmt.Errorf("sidecar %s: %w", sc.Name, err)
 		}
@@ -920,7 +923,7 @@ func remoteDaemonHost(host string) bool {
 		if h, _, err := net.SplitHostPort(rest); err == nil {
 			hostOnly = h
 		}
-		return !isLoopbackHost(hostOnly)
+		return !isLoopbackHost(strings.TrimSuffix(strings.TrimPrefix(hostOnly, "["), "]"))
 	default: // unix, npipe, fd, ...
 		return false
 	}
@@ -928,7 +931,7 @@ func remoteDaemonHost(host string) bool {
 
 // isLoopbackHost reports whether host names the local machine's loopback.
 func isLoopbackHost(host string) bool {
-	if host == "localhost" {
+	if strings.EqualFold(host, "localhost") {
 		return true
 	}
 	ip := net.ParseIP(host)

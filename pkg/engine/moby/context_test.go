@@ -18,7 +18,7 @@ import (
 func isolate(t *testing.T) string {
 	t.Helper()
 	cfg := t.TempDir()
-	for _, k := range []string{"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_API_VERSION"} {
+	for _, k := range []string{"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_API_VERSION"} {
 		t.Setenv(k, "")
 	}
 	t.Setenv("DOCKER_CONFIG", cfg)

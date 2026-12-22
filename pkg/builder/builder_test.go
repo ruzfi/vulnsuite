@@ -267,6 +267,46 @@ func TestPatchStaysInTree(t *testing.T) {
 	}
 }
 
+// A hunk's body is content, not headers: a removed "-- /x" line (an SQL or
+// Lua comment) reads "--- /x" in the diff and used to be refused as a path.
+// Only the lines the "@@" counts cover are skipped.
+func TestPatchStaysInTreeSkipsHunkBodies(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		os.WriteFile(p, []byte(body), 0o644)
+		return p
+	}
+	const head = "--- a/init.sql\n+++ b/init.sql\n"
+	for name, body := range map[string]string{
+		"removed-abs":    head + "@@ -1,3 +1,2 @@\n SELECT 1;\n--- /usr/share/app/schema.sql\n SELECT 2;\n",
+		"removed-colon":  head + "@@ -1,3 +1,2 @@\n SELECT 1;\n--- N: number of rows\n SELECT 2;\n",
+		"removed-dotdot": head + "@@ -1,3 +1,2 @@\n SELECT 1;\n--- ../include/common.lua\n SELECT 2;\n",
+		"added":          head + "@@ -1 +1,2 @@\n x\n+++ ../y\n",
+		"no-count":       head + "@@ -1 +1 @@\n--- /old\n+++ /new\n",
+		"no-newline":     head + "@@ -1 +1 @@\n--- /old\n\\ No newline at end of file\n+++ /new\n\\ No newline at end of file\n",
+		"blank-context":  head + "@@ -1,3 +1,2 @@\n\n--- /x\n y\n",
+		"crlf":           "--- a/f\r\n+++ b/f\r\n@@ -1 +0,0 @@\r\n--- /x\r\n",
+		"two-files":      head + "@@ -1 +0,0 @@\n--- /x\n--- a/other\n+++ b/other\n@@ -0,0 +1 @@\n+++ /y\n",
+	} {
+		if err := patchStaysInTree(write(name+".patch", body)); err != nil {
+			t.Errorf("%s: patch rejected: %v", name, err)
+		}
+	}
+	for name, body := range map[string]string{
+		"after-hunk":    head + "@@ -1 +1 @@\n-x\n+y\n--- a/ok\n+++ b/../evil\n@@ -0,0 +1 @@\n+x\n",
+		"past-counts":   head + "@@ -1 +1 @@\n-x\n+y\n+++ b/../evil\n",
+		"short-hunk":    head + "@@ -1,9 +1,9 @@\n x\ndiff --git a/ok b/../evil\n",
+		"old-exhausted": head + "@@ -0,0 +1,9 @@\n--- a/ok\n+++ b/../evil\n",
+		"huge-count":    head + "@@ -1,99999999999999999999 +1,99999999999999999999 @@\n--- /etc/x\n",
+		"not-a-hunk":    "@@ some text\n+++ b/../evil\n",
+	} {
+		if err := patchStaysInTree(write(name+".patch", body)); err == nil {
+			t.Errorf("%s: patch should be rejected", name)
+		}
+	}
+}
+
 func TestUnquoteCPath(t *testing.T) {
 	for in, want := range map[string]string{
 		`"a/\056\056/x"`: "a/../x",

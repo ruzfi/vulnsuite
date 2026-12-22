@@ -189,9 +189,16 @@ Targets run one at a time, and each state is torn down before the next.`,
 			if !g.JSON && !g.Quiet {
 				opts.Build.Output = g.Stdout
 			}
-			for _, c := range cs {
+			interrupted := func(rest []*contract.Contract) error {
+				for _, c := range rest {
+					results = append(results, stampResult{ID: c.ID(), Path: c.SourcePath, Outcome: stampFailed,
+						Detail: "not attempted: " + errInterrupted.Error(), States: []stampStateResult{}})
+				}
+				return errInterrupted
+			}
+			for i, c := range cs {
 				if ctx.Err() != nil {
-					return errInterrupted
+					return interrupted(cs[i:])
 				}
 				res := stampOne(ctx, g, r, pf, c, exp, opts)
 				if res.Outcome == stampVerified && !dryRun {
@@ -217,7 +224,7 @@ Targets run one at a time, and each state is torn down before the next.`,
 					g.errorf("not stamped %s: %s\n", c.ID(), res.Detail)
 				}
 				if ctx.Err() != nil {
-					return errInterrupted
+					return interrupted(cs[i+1:])
 				}
 			}
 			var failed, skipped []string

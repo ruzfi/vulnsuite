@@ -62,3 +62,20 @@ func TestStreamErrorForms(t *testing.T) {
 		t.Errorf("clean stream: %v", err)
 	}
 }
+
+// A per-layer status carries an empty progressDetail, which is not a progress
+// tick: only a message with counters is dropped.
+func TestDrainKeepsLayerStatus(t *testing.T) {
+	var out strings.Builder
+	err := drain(context.Background(), stream(
+		jsonstream.Message{Status: "Pulling fs layer", ID: "aaaa", Progress: &jsonstream.Progress{}},
+		jsonstream.Message{Status: "Downloading", ID: "aaaa", Progress: &jsonstream.Progress{Current: 1, Total: 4}},
+		jsonstream.Message{Status: "Download complete", ID: "aaaa", Progress: &jsonstream.Progress{HideCounts: true}},
+	), &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := out.String(), "aaaa: Pulling fs layer\naaaa: Download complete\n"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

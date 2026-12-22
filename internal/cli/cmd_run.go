@@ -5,8 +5,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -124,6 +126,26 @@ func checkExposureFlags(fs *flag.FlagSet, exp runner.Exposure) (pinned bool, err
 			if flagSet(fs, name) {
 				return false, usageError{fmt.Sprintf("-%s is used only by -expose macvlan (the mode is %s)", name, exp.Mode)}
 			}
+		}
+	}
+	// What the mode cannot start without, or the engine would refuse, is
+	// caught here rather than after every image is built or pulled.
+	if exp.Mode == runner.ModeMacvlan && exp.Parent == "" {
+		return false, usageError{"-expose macvlan needs -parent <host interface>"}
+	}
+	if exp.Mode == runner.ModeHost && exp.Bind != "" {
+		if _, err := netip.ParseAddr(exp.Bind); err != nil {
+			return false, usageError{fmt.Sprintf("-bind %q is not an IP address", exp.Bind)}
+		}
+	}
+	if exp.IP != "" {
+		if _, err := netip.ParseAddr(exp.IP); err != nil {
+			return false, usageError{fmt.Sprintf("-ip %q is not an IP address", exp.IP)}
+		}
+	}
+	if exp.Subnet != "" {
+		if _, err := netip.ParsePrefix(exp.Subnet); err != nil {
+			return false, usageError{fmt.Sprintf("-subnet %q is not a subnet in CIDR form, e.g. 192.168.1.0/24", exp.Subnet)}
 		}
 	}
 	return pinned, nil
@@ -283,6 +305,14 @@ Exposure modes:
 			}
 			if maxConcurrent < 1 {
 				return usageError{fmt.Sprintf("-max-concurrent must be at least 1, got %d", maxConcurrent)}
+			}
+			if targetsFile != "" {
+				if st, err := os.Stat(targetsFile); err == nil && st.IsDir() {
+					return usageError{fmt.Sprintf("-targets-file %s is a directory", targetsFile)}
+				}
+				if st, err := os.Stat(filepath.Dir(targetsFile)); err != nil || !st.IsDir() {
+					return usageError{fmt.Sprintf("-targets-file %s: the directory %s does not exist", targetsFile, filepath.Dir(targetsFile))}
+				}
 			}
 			readyTimeoutD, err := parseReadyTimeout(readyTimeout)
 			if err != nil {
@@ -536,10 +566,39 @@ Exposure modes:
 				return fmt.Errorf("nothing came up")
 			}
 
+			// The file is written before the output says the targets are up:
+			// when it cannot be, a held batch is torn down and reported as the
+			// interrupt path reports it.
+			var lines []string
+			if targetsFile != "" {
+				for _, h := range handles {
+					pts := h.PortTargets()
+					if len(pts) <= 1 {
+						lines = append(lines, scanURL(h))
+						continue
+					}
+					for _, pt := range pts {
+						lines = append(lines, pt.URL)
+					}
+				}
+				if err := os.WriteFile(targetsFile, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+					if detach {
+						sum.Targets = append(sum.Targets, handles...)
+						return err
+					}
+					for _, h := range handles {
+						sum.Skipped = append(sum.Skipped, outcomeEntry{ID: h.ID, State: h.State, Reason: reasonCancelled, Detail: "started, then torn down: -targets-file could not be written"})
+					}
+					return errors.Join(err, teardown(ctx, g, r, handles))
+				}
+			}
 			sum.Targets = append(sum.Targets, handles...)
 			switch {
 			case g.JSON:
 				if err := emitOutput(); err != nil {
+					if !detach {
+						err = errors.Join(err, teardown(ctx, g, r, handles))
+					}
 					return err
 				}
 			default:
@@ -573,20 +632,6 @@ Exposure modes:
 				}
 			}
 			if targetsFile != "" {
-				var lines []string
-				for _, h := range handles {
-					pts := h.PortTargets()
-					if len(pts) <= 1 {
-						lines = append(lines, scanURL(h))
-						continue
-					}
-					for _, pt := range pts {
-						lines = append(lines, pt.URL)
-					}
-				}
-				if err := os.WriteFile(targetsFile, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
-					return err
-				}
 				g.printf("\nwrote %s (%d targets)\n", targetsFile, len(lines))
 			}
 			if len(failures) > 0 {
@@ -774,7 +819,7 @@ func cmdStop() *Command {
 					g.errorf("warning: %v; stopping %s by its declared id\n", le, id)
 					ids = append(ids, id)
 				}
-				if len(ids) == 0 {
+				if len(ids) == 0 && len(stopErrs) > 0 {
 					return errors.Join(stopErrs...)
 				}
 			} else {
@@ -998,6 +1043,7 @@ the subnet. Non-HTTP targets come out as host:port for network templates.`,
 					}
 				}
 				if len(pairs) == before {
+					g.errorf("skip %s [%s]: no address -by %s\n", r.ID, r.State, by)
 					noAddr++
 				}
 			}

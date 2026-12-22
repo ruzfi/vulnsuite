@@ -54,10 +54,14 @@ func Preflight(req contract.Requires, host engine.HostInfo) Decision {
 		hostOS = "linux"
 	}
 
-	// Container-host OS must match (almost always linux).
-	if len(req.HostOS) > 0 && !contains(req.HostOS, hostOS) {
-		return skip(CauseHostOS, req.HostOS,
-			"needs a %v container host; this host is %s", req.HostOS, hostOS)
+	// Container-host OS must match (almost always linux, the default).
+	wantOS := req.HostOS
+	if len(wantOS) == 0 {
+		wantOS = []string{"linux"}
+	}
+	if !contains(wantOS, hostOS) {
+		return skip(CauseHostOS, wantOS,
+			"needs a %v container host; this host is %s", wantOS, hostOS)
 	}
 
 	// KVM / nested virtualization is only usable on a linux/amd64 host.

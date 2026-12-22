@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net"
 	"regexp"
 	"slices"
@@ -179,6 +180,15 @@ type HTTPResponse struct {
 	Status  int
 	Headers map[string]string // lower-cased names; repeated headers are joined with ", "
 	Body    string
+	// Incomplete is set when not all of the response was read: the head
+	// never completed, the body is shorter than its Content-Length, a chunked
+	// body has no last chunk, or the body was cut at MaxBody. A response
+	// delimited by close has no framing to fall short of and is never
+	// incomplete for ending. What is missing cannot be shown absent.
+	Incomplete bool
+	// HeadIncomplete is set when the head never completed (no empty line
+	// after the headers), so headers may be missing.
+	HeadIncomplete bool
 }
 
 // RawHTTP sends a request verbatim and parses the response.
@@ -191,6 +201,9 @@ func RawHTTP(ctx context.Context, host string, port int, method, path string, he
 		path = "/"
 	}
 	hostHdr := host
+	if strings.Contains(host, ":") {
+		hostHdr = "[" + host + "]" // an IPv6 literal, as JoinHostPort writes it
+	}
 	if port != 80 && port != 443 {
 		hostHdr = net.JoinHostPort(host, strconv.Itoa(port))
 	}
@@ -245,7 +258,13 @@ func RawHTTP(ctx context.Context, host string, port int, method, path string, he
 	if len(blob) == 0 {
 		return nil, fmt.Errorf("empty response")
 	}
-	return parseHTTP(blob)
+	resp, err := parseHTTP(blob)
+	if err == nil {
+		if complete, framed := responseFraming(blob, method); framed && !complete {
+			resp.Incomplete = true
+		}
+	}
+	return resp, err
 }
 
 // maxResponse caps how much of a response is read (the body cap plus room for
@@ -280,23 +299,32 @@ func readResponse(conn io.Reader, method string) []byte {
 // responseComplete reports whether blob holds a whole response by its framing.
 // It is conservative: anything it cannot frame is read to EOF as before.
 func responseComplete(blob []byte, method string) bool {
+	complete, _ := responseFraming(blob, method)
+	return complete
+}
+
+// responseFraming is responseComplete, and also whether the response has
+// framing to be complete by: a head still to finish, a body that needs none
+// (HEAD, 204, 304), a Content-Length or a chunked body. framed and not
+// complete means part of the response is known to be missing.
+func responseFraming(blob []byte, method string) (complete, framed bool) {
 	text := string(blob)
 	headEnd, sep := headSplit(text)
 	if headEnd < 0 {
-		return false // the head is not complete yet
+		return false, true // the head is not complete yet
 	}
 	head, body := text[:headEnd], text[headEnd+sep:]
 	m := statusRe.FindStringSubmatch(head)
 	if m == nil {
-		return false
+		return false, false
 	}
 	status, _ := strconv.Atoi(m[1])
 	if status >= 100 && status < 200 {
 		// An interim response (100 Continue): the final one follows it.
-		return responseComplete([]byte(body), method)
+		return responseFraming([]byte(body), method)
 	}
 	if strings.EqualFold(method, "HEAD") || status == 204 || status == 304 {
-		return true
+		return true, true
 	}
 	var te, cl string
 	haveCL := false
@@ -314,12 +342,14 @@ func responseComplete(blob []byte, method string) bool {
 	}
 	switch {
 	case te != "":
-		return strings.EqualFold(te, "chunked") && chunkedComplete(body)
+		chunked := strings.EqualFold(te, "chunked")
+		return chunked && chunkedComplete(body), chunked
 	case haveCL:
 		n, err := strconv.Atoi(cl)
-		return err == nil && n >= 0 && len(body) >= n
+		ok := err == nil && n >= 0
+		return ok && len(body) >= n, ok
 	}
-	return false // delimited by close
+	return false, false // delimited by close
 }
 
 // chunkedComplete reports whether a chunked body has reached its last chunk
@@ -384,7 +414,7 @@ func parseHTTP(blob []byte) (*HTTPResponse, error) {
 		// Skip an interim response (100 Continue) to the final one.
 		return parseHTTP([]byte(body))
 	}
-	resp := &HTTPResponse{Status: status, Headers: map[string]string{}}
+	resp := &HTTPResponse{Status: status, Headers: map[string]string{}, Incomplete: headEnd < 0, HeadIncomplete: headEnd < 0}
 	for sc.Scan() {
 		k, v, ok := strings.Cut(sc.Text(), ":")
 		if !ok {
@@ -403,6 +433,7 @@ func parseHTTP(blob []byte) (*HTTPResponse, error) {
 	}
 	if len(body) > MaxBody {
 		body = body[:MaxBody]
+		resp.Incomplete = true
 	}
 	resp.Body = body
 	return resp, nil
@@ -442,6 +473,10 @@ func dechunk(s string) string {
 func secs(f float64, def time.Duration) time.Duration {
 	if f <= 0 {
 		return def
+	}
+	if f >= float64(math.MaxInt64)/float64(time.Second) {
+		// A huge value would overflow to a negative duration: unbounded instead.
+		return time.Duration(math.MaxInt64)
 	}
 	return time.Duration(f * float64(time.Second))
 }
@@ -532,6 +567,10 @@ func runHTTP(ctx context.Context, s *contract.HTTPProbe, t Target) (bool, string
 	}
 	if s.BodyAbsent != "" && matchDotAll(s.BodyAbsent, resp.Body) {
 		problems = append(problems, fmt.Sprintf("body unexpectedly ~ /%s/", s.BodyAbsent))
+	} else if s.BodyAbsent != "" && resp.Incomplete {
+		// What was not read cannot be shown absent: a response cut short must
+		// not verify a state that may be wrong.
+		problems = append(problems, fmt.Sprintf("response incomplete (%d body bytes read), so body_absent cannot be judged", len(resp.Body)))
 	}
 	for _, name := range slices.Sorted(maps.Keys(s.HeaderMatches)) {
 		pat := s.HeaderMatches[name]
@@ -542,6 +581,9 @@ func runHTTP(ctx context.Context, s *contract.HTTPProbe, t Target) (bool, string
 		case !matchDotAll(pat, val):
 			problems = append(problems, fmt.Sprintf("header %s: %q !~ /%s/", name, val, pat))
 		}
+	}
+	if len(s.HeaderAbsent) > 0 && resp.HeadIncomplete {
+		problems = append(problems, "response head incomplete, so header_absent cannot be judged")
 	}
 	for _, name := range s.HeaderAbsent {
 		if val, present := resp.Headers[strings.ToLower(name)]; present {
@@ -809,8 +851,16 @@ func closeOnDone(ctx context.Context, conn net.Conn) func() {
 func oneline(s string) string {
 	s = strings.ReplaceAll(s, "\r", "\\r")
 	s = strings.ReplaceAll(s, "\n", "\\n")
+	// Any other control character is escaped (\x1b): the text is the
+	// target's, and the detail is printed on a terminal.
+	s = controlRe.ReplaceAllStringFunc(s, func(c string) string {
+		q := strconv.QuoteToASCII(c)
+		return q[1 : len(q)-1]
+	})
 	return trunc(s, 120)
 }
+
+var controlRe = regexp.MustCompile(`[\x00-\x08\x0b-\x1f\x7f-\x{9f}]`)
 
 // RunAll executes every probe; it reports overall success and a line per probe.
 func RunAll(ctx context.Context, ps []contract.Probe, t Target) (bool, []Result) {

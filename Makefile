@@ -5,7 +5,7 @@ LDFLAGS  = -s -w -X github.com/ruzfi/vulnsuite/internal/cli.Version=$(VERSION) \
            -X github.com/ruzfi/vulnsuite/internal/cli.Commit=$(COMMIT) \
            -X github.com/ruzfi/vulnsuite/internal/cli.Date=$(DATE)
 
-.PHONY: build install test e2e lint fmt validate-templates clean
+.PHONY: build install test e2e lint check-fmt fmt validate-templates clean
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/vulnsuite ./cmd/vulnsuite
@@ -19,9 +19,15 @@ test:
 e2e:
 	VULNSUITE_E2E=1 go test -count=1 -v ./internal/e2e/
 
-lint:
-	@test -z "$$(gofmt -l .)" || (gofmt -l . && echo "run make fmt" && exit 1)
+lint: check-fmt
 	go vet ./...
+
+check-fmt:
+	@files=$$(gofmt -l .) || exit 1; \
+	if test -n "$$files"; then \
+		printf '%s\n' "$$files" "run make fmt"; \
+		exit 1; \
+	fi
 
 fmt:
 	gofmt -w .

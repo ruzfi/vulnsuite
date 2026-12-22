@@ -30,7 +30,7 @@ var supportedKeywords = map[string]bool{
 	"type": true, "enum": true, "const": true,
 	"properties": true, "additionalProperties": true, "required": true,
 	"minProperties": true, "maxProperties": true,
-	"items": true, "minItems": true, "uniqueItems": true,
+	"items": true, "prefixItems": true, "minItems": true, "uniqueItems": true,
 	"pattern": true, "minLength": true, "maxLength": true, "propertyNames": true,
 	"minimum": true, "maximum": true, "exclusiveMinimum": true,
 	"oneOf": true, "allOf": true, "not": true, "if": true, "then": true, "$ref": true, "$defs": true,
@@ -353,6 +353,11 @@ func TestSchemaChecker(t *testing.T) {
 		{`{"type":"integer"}`, "3", false},
 		{`{"type":["string","array"],"items":{"type":"string"}}`, []any{"a", 1.0}, false},
 		{`{"type":["string","array"]}`, "a", true},
+		{`{"prefixItems":[{"minLength":1}],"items":{"type":"string"}}`, []any{"", "a"}, false},
+		{`{"prefixItems":[{"minLength":1}],"items":{"type":"string"}}`, []any{"a", ""}, true},
+		{`{"prefixItems":[{"minLength":1}],"items":{"type":"string"}}`, []any{"a", 1.0}, false},
+		{`{"prefixItems":[{"type":"string"}],"items":{"type":"integer"}}`, []any{"a", 1.0}, true},
+		{`{"prefixItems":[{"minLength":1}]}`, []any{}, true},
 		{`{"enum":["a","b"]}`, "c", false},
 		{`{"const":"x"}`, "x", true},
 		{`{"type":"object","required":["a"]}`, map[string]any{}, false},
@@ -581,8 +586,18 @@ func schemaCheck(root, s map[string]any, v any, loc string) []string {
 				}
 			}
 		}
+		// prefixItems checks the leading items one by one; items the rest.
+		pre := asList(s["prefixItems"])
+		for i, e := range x {
+			if i < len(pre) {
+				errs = append(errs, schemaCheck(root, pre[i].(map[string]any), e, fmt.Sprintf("%s/%d", loc, i))...)
+			}
+		}
 		if is, ok := s["items"].(map[string]any); ok {
 			for i, e := range x {
+				if i < len(pre) {
+					continue
+				}
 				errs = append(errs, schemaCheck(root, is, e, fmt.Sprintf("%s/%d", loc, i))...)
 			}
 		}

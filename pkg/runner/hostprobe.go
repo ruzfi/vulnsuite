@@ -156,14 +156,16 @@ func runProbeContainer(ctx context.Context, eng engine.Engine, spec engine.Conta
 	spec.Network = &engine.NetworkAttachment{Name: "none"}
 	spec.CapDrop = []string{"ALL"}
 	spec.SecurityOpt = []string{"no-new-privileges:true"}
-	if _, err := eng.ContainerCreate(ctx, spec); err != nil {
-		return "", -1, fmt.Errorf("create the probe container: %w", err)
-	}
+	// Registered before the create: the daemon may finish a create whose
+	// request failed here (cancelled in flight).
 	defer func() {
 		cctx, cancel := CleanupContext(ctx)
 		defer cancel()
 		_ = eng.ContainerRemove(cctx, spec.Name)
 	}()
+	if _, err := eng.ContainerCreate(ctx, spec); err != nil {
+		return "", -1, fmt.Errorf("create the probe container: %w", err)
+	}
 	rctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := eng.ContainerStart(rctx, spec.Name); err != nil {

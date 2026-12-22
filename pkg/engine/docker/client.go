@@ -1,8 +1,9 @@
 // Package docker implements engine.Engine against the Docker Engine HTTP API,
 // spoken directly over the daemon socket with the standard library. It works
 // with Docker Engine, Docker Desktop, OrbStack, Colima and Podman's
-// Docker-compatible socket, and honours DOCKER_HOST, DOCKER_TLS_VERIFY,
-// DOCKER_CERT_PATH and docker contexts (DOCKER_CONTEXT / currentContext).
+// Docker-compatible socket, and honours DOCKER_HOST, DOCKER_TLS,
+// DOCKER_TLS_VERIFY, DOCKER_CERT_PATH and docker contexts (DOCKER_CONTEXT /
+// currentContext).
 package docker
 
 import (
@@ -98,7 +99,8 @@ func DefaultHost() string {
 
 // New connects to host. An empty host resolves like the docker CLI (see
 // ResolveEndpoint): DOCKER_HOST, then the docker context, then the local
-// socket. A tcp:// host uses TLS as DOCKER_TLS_VERIFY / DOCKER_CERT_PATH ask.
+// socket. A tcp:// host uses TLS as DOCKER_TLS / DOCKER_TLS_VERIFY /
+// DOCKER_CERT_PATH ask.
 func New(host string) (*Client, error) {
 	if host == "" {
 		ep, err := ResolveEndpoint()
@@ -347,6 +349,12 @@ type streamMessage struct {
 		Message string `json:"message"`
 	} `json:"errorDetail"`
 	Aux json.RawMessage `json:"aux"`
+	// ProgressDetail carries a progress tick's counters; daemons since API
+	// 1.48 send no "progress" text with it.
+	ProgressDetail struct {
+		Current int64 `json:"current"`
+		Total   int64 `json:"total"`
+	} `json:"progressDetail"`
 }
 
 // err returns the failure m reports, or nil. Daemons have sent it in two
@@ -395,7 +403,7 @@ func drainStream(r io.Reader, out io.Writer) error {
 			if m.ID != "" {
 				line = m.ID + ": " + line
 			}
-			if line != lastStatus && m.Progress == "" {
+			if line != lastStatus && m.Progress == "" && m.ProgressDetail.Current == 0 && m.ProgressDetail.Total == 0 {
 				io.WriteString(out, line+"\n")
 				lastStatus = line
 			}

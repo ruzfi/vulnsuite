@@ -492,3 +492,71 @@ func TestIsPathSelector(t *testing.T) {
 		}
 	}
 }
+
+// An exact id, then an exact group handle, win over a folder of the same
+// name under the root; the folder still resolves when neither exists.
+func TestFindIDAndGroupBeforeFolder(t *testing.T) {
+	root := t.TempDir()
+	writeContract(t, filepath.Join(root, "cache", "redis-a", "contract.yaml"), "redis-a")
+	writeContract(t, filepath.Join(root, "cache", "redis-b", "contract.yaml"), "redis-b")
+	writeContract(t, filepath.Join(root, "misc", "thing", "contract.yaml"), "cache")
+	s := New(root)
+	got, err := s.Find("cache")
+	if err != nil || len(got) != 1 || filepath.Base(filepath.Dir(got[0])) != "thing" {
+		t.Fatalf("Find(cache) = %v, %v; want the template with that id", got, err)
+	}
+	if got, err := s.Find("misc"); err != nil || len(got) != 1 {
+		t.Fatalf("Find(misc) = %v, %v; want the folder's one template", got, err)
+	}
+	g := groupStore(t)
+	writeContract(t, filepath.Join(g.Root, "php2shell", "other", "contract.yaml"), "other")
+	if got, err := g.Find("php2shell"); err != nil || len(got) != 1 || filepath.Base(filepath.Dir(got[0])) != "php2shell-base" {
+		t.Fatalf("Find(php2shell) = %v, %v; want the group's primary", got, err)
+	}
+}
+
+// On a case-insensitive file system a contract reached through another
+// spelling of its name does not shadow itself.
+func TestShadowedSameFileOtherCase(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "contract.yaml"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(dir, "Contract.yaml")
+	if _, err := os.Stat(other); err != nil {
+		t.Skip("case-sensitive file system")
+	}
+	if got := Shadowed(other); len(got) != 0 {
+		t.Fatalf("Shadowed = %v, want none", got)
+	}
+}
+
+// FindMany returns a contract once when two selectors reach it under
+// different spellings: through a symlink, or in another case on a
+// case-insensitive file system.
+func TestFindManySameFileOnce(t *testing.T) {
+	root := t.TempDir()
+	want := filepath.Join(root, "web-apps", "demo-target", "contract.yaml")
+	writeContract(t, want, "demo-target")
+	s := New(root)
+
+	t.Run("symlink", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "link")
+		if err := os.Symlink(filepath.Join(root, "web-apps"), link); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		got, err := s.FindMany([]string{"demo-target", link}, false, false)
+		if err != nil || len(got) != 1 || got[0] != want {
+			t.Fatalf("FindMany = %v, %v; want %s once", got, err, want)
+		}
+	})
+	t.Run("case", func(t *testing.T) {
+		if _, err := os.Stat(filepath.Join(root, "Web-Apps")); err != nil {
+			t.Skip("case-sensitive file system")
+		}
+		got, err := s.FindMany([]string{"demo-target", "Web-Apps"}, false, false)
+		if err != nil || len(got) != 1 || got[0] != want {
+			t.Fatalf("FindMany = %v, %v; want %s once", got, err, want)
+		}
+	})
+}

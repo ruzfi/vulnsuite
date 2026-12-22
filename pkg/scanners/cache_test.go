@@ -122,3 +122,29 @@ func TestSymlinkedCheckoutIsIndexed(t *testing.T) {
 		t.Errorf("LoadCached via symlink: %v", err)
 	}
 }
+
+// A template file that is a symlink is fingerprinted by the file it points
+// to, which is what Load reads: editing that file rebuilds the index.
+func TestLoadCachedSeesEditBehindSymlink(t *testing.T) {
+	root, cacheDir := t.TempDir(), t.TempDir()
+	real := filepath.Join(t.TempDir(), "one.yaml")
+	if err := os.WriteFile(real, []byte("id: first-id\ninfo:\n  name: a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(root, "one.yaml")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if idx, err := LoadCached(root, cacheDir); err != nil || idx.ByID["first-id"] == nil {
+		t.Fatalf("LoadCached: %+v, %v", idx, err)
+	}
+	if err := os.WriteFile(real, []byte("id: second-id\ninfo:\n  name: b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(real, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if idx, err := LoadCached(root, cacheDir); err != nil || idx.ByID["second-id"] == nil || idx.ByID["first-id"] != nil {
+		t.Fatalf("LoadCached after the edit: %+v, %v", idx, err)
+	}
+}

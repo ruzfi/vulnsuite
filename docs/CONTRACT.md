@@ -153,7 +153,7 @@ base: { kind: build, context: src, dockerfile: Dockerfile, build_args: {} }
 | Field | Notes |
 | --- | --- |
 | `ports` | required; `{ container: 80, protocol: http }`. Protocols: `http`, `https`, `tcp`, `ssh`, `ftp`, `smtp`, `redis`, `mysql`, `postgres`. The first HTTP port (else the first port) is the **primary** port a scanner is pointed at, always published. Add `publish: true` to a secondary port to publish it too (host mode) and include it in scanner target lists; unmarked secondary ports stay internal. Container ports must be unique. |
-| `command` | string or list; overrides the image command |
+| `command` | string or list; overrides the image command. A string is the program alone (one argument, not split on spaces); a list is the program and its arguments. The program (the string, or the list's first element) may not be empty, here, in a state's `command` and in a sidecar's |
 | `environment` | map; merged with the state's environment (state wins). Names must match `^[A-Za-z_][A-Za-z0-9_.-]*$` (also for a sidecar's `environment`); values may contain newlines |
 | `healthcheck` | `{ http: { path, status }, timeout: 60s }` or `{ tcp: { port }, timeout }` (not both: an `http` check uses the primary port; a `tcp` `port` is 1..65535, 0 or unset meaning the primary port); `timeout` is `<n>s|m|h`, greater than 0 and at most `24h` (default 60s). When the target cannot be reached from the machine running vulnsuite, it is checked from inside the target: the port must be listening, and an `http` check uses `curl` if the image has it |
 | `sidecars` | helper containers `{ name, image, digest, command, environment }` (names unique ignoring case, matching `^[A-Za-z0-9][A-Za-z0-9_.-]*$` and at most 63 characters: a name is part of the sidecar's container name and its network alias, a DNS label; a name may not equal, ignoring case, one of the target's aliases on that network, `<id>`, `<id>-vulnerable` or `<id>-patched`) started with each target state on a private network shared only with that state's target, reachable there by `name` in every exposure mode; each state gets its own sidecars (`command` sets the container command, e.g. a `server ...` arg list for a clustered node). Instead of `image`/`digest` a sidecar may have a `build: { context, dockerfile, build_args }` to run an image built from the template, e.g. a driver or fake-DNS sidecar that runs the template's own scripts: exactly one of `image` and `build` is set, and a `build` takes no `digest`. See **Built sidecars** below |
@@ -189,7 +189,7 @@ Preflight decisions (`vulnsuite run` / `build`):
 | host arch not in `arch`, `emulation` true, linux host | emulated (`--platform linux/<arch>`, with a warning): images are pulled, built and run for that platform, sidecars included |
 | host arch not in `arch`, `emulation` false | skip (reason) |
 | `kvm: true` on a non-`linux/amd64` host | skip (reason) |
-| `host_os` set and the daemon OS is not in it | skip (reason) |
+| the daemon OS is not in `host_os` (default `[linux]`) | skip (reason) |
 | `cpu_flags` set, host arch not in `arch` | skip (reason): `cpu_flags` imply no emulation, since qemu does not provide them |
 | `cpu_flags` set, native, the daemon lacks some | skip, naming them: `needs CPU flags [avx512vbmi]; daemon has avx512f,avx512bw,bmi2` |
 | `cpu_flags` set, native, the daemon's flags cannot be read | skip (reason, with the error) |
@@ -385,6 +385,17 @@ other (a probe `port` not declared in `service.ports` uses the primary port's
 scheme). `https` ports skip certificate verification. A `status`-only
 assertion on the vulnerable state is a `weak-verify` warning: assert the body
 or a header.
+
+At most the first 256 KiB of a response body are read. `body_absent` cannot
+show that something is missing from a response that was not read whole, so it
+fails (`response incomplete (N body bytes read), so body_absent cannot be
+judged`) when the body is shorter than its `Content-Length`, a chunked body
+ends before its last chunk (the probe `timeout` or a closed connection cut it
+short), or the body was cut at 256 KiB; `header_absent` fails the same way
+when the response head never completed. A response without `Content-Length`
+or chunked framing ends when the server closes and counts as whole.
+`status`, `body_matches` and `header_matches` are judged on what arrived, as
+is a `healthcheck`.
 
 ### `sequence`
 
@@ -585,6 +596,9 @@ rather than failed; use `-expose host` or scan from a container.
 | `path-escapes-template` | error | a referenced path resolves (through a symlink) outside the template folder (a sidecar's build context or Dockerfile included, named by the sidecar) |
 | `patch-needs-source` | error | a patch on an `image` base |
 | `empty-verify` | error | an http probe asserts nothing |
+| `ignored-assertion` | error | a probe (or `sequence` step) states an assertion that is never checked: a `net` step with `no_read: true` and `expect` or `expect_absent` (nothing is read), or a `tcp` probe with `closed: true` and `banner_matches` (it stops once the port is known closed) |
+| `ignored-field` | warning | a probe (or `sequence` step) sets a field that is never used: `read` on a `net` step with `no_read: true`, `send` on a `tcp` probe with `closed: true`, or `path` on an `http` probe that also sets `raw_path` (`raw_path` is sent) |
+| `contract-in-context` | warning | a build context (`base.context`, or a sidecar's `build.context`) holds the contract file, e.g. `context: .`. The contract is then part of the image's content hash, so `vulnsuite stamp`, which writes `verified_on` into it, changes the tag of the image it has just verified and the image is built again; keep the Dockerfile and its files in a folder of their own (`src`) |
 | `bad-regex`, `bad-timeout` | error | malformed values (`bad-regex` covers every regexp, a `sequence`'s `frame` and `expect_log` included) |
 | `sequence-unbalanced-freeze` | error | a `sequence` has a `freeze` without a `resume`, a nested `freeze`, or a `resume` without a `freeze` |
 | `exec-in-frozen-target` | error | an `exec` step without `container` (so in the target) between `freeze` and `resume` |

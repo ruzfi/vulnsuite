@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -513,7 +514,14 @@ func bakeEnv(mc *buildContext, dockerfile string, env map[string]string) error {
 	if !ok {
 		return fmt.Errorf("build context has no %s", dockerfile)
 	}
-	extra, err := overlayDockerfile("", nil, env, escapeToken(f.data))
+	esc := escapeToken(f.data)
+	// Lines appended after a dangling line continuation would be read as
+	// arguments of the last instruction: the build passes and the
+	// environment is not baked.
+	if endsInContinuation(f.data, esc) {
+		return fmt.Errorf("%s ends in a line continuation (a trailing %c): remove it so the state's environment can be appended", dockerfile, esc)
+	}
+	extra, err := overlayDockerfile("", nil, env, esc)
 	if err != nil {
 		return err
 	}
@@ -641,13 +649,40 @@ func isGNUPatch(ctx context.Context) bool {
 // Index:, diff --git, and git's rename from/to and copy from/to, decoding git's C-quoted form
 // ("a/\056\056/x"). git apply refuses such paths itself; this is defence in
 // depth, and covers the GNU patch fallback too.
+//
+// The body of a unified hunk is skipped by the line counts of its "@@" line,
+// as git and GNU patch read it: a removed line "-- /x" (an SQL or Lua
+// comment) reads "--- /x" there and names no path. A line that does not fit
+// the counts ends the hunk and is read as a header again.
 func patchStaysInTree(patch string) error {
 	data, err := os.ReadFile(patch)
 	if err != nil {
 		return err
 	}
+	oldLeft, newLeft := 0, 0
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSuffix(line, "\r")
+		if oldLeft > 0 || newLeft > 0 {
+			switch {
+			case strings.HasPrefix(line, `\`):
+				continue
+			case strings.HasPrefix(line, "-") && oldLeft > 0:
+				oldLeft--
+				continue
+			case strings.HasPrefix(line, "+") && newLeft > 0:
+				newLeft--
+				continue
+			case (line == "" || line[0] == ' ') && oldLeft > 0 && newLeft > 0:
+				oldLeft--
+				newLeft--
+				continue
+			}
+			oldLeft, newLeft = 0, 0
+		}
+		if m := hunkRe.FindStringSubmatch(line); m != nil {
+			oldLeft, newLeft = hunkCount(m[1]), hunkCount(m[2])
+			continue
+		}
 		for _, p := range patchHeaderPaths(line) {
 			if err := checkPatchPath(p); err != nil {
 				return err
@@ -655,6 +690,23 @@ func patchStaysInTree(patch string) error {
 		}
 	}
 	return nil
+}
+
+// hunkRe matches a unified hunk's "@@ -a,b +c,d @@" line, capturing the old
+// and new line counts.
+var hunkRe = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@`)
+
+// hunkCount is a hunk line count as written: 1 when left out, and 0 (no body
+// is skipped) for one too large to be real.
+func hunkCount(n string) int {
+	if n == "" {
+		return 1
+	}
+	c, err := strconv.Atoi(n)
+	if err != nil {
+		return 0
+	}
+	return c
 }
 
 // patchHeaderPaths returns the paths a diff header line names, or nil for
